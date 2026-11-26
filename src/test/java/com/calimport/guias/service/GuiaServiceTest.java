@@ -959,6 +959,51 @@ class GuiaServiceTest {
     }
 
     @Test
+    void conLaListaDeSapTambienMarcaLosOtrosTransportistasDeLaLista() {
+        GuiaService conLista = new GuiaService(guiaRepository, sincronizacionSap, rutaRepository, correoDespacho,
+                List.of(GuiaService.TRANSPORTISTAS_POR_DEFECTO.split(",")));
+        when(guiaRepository.findByDocEntry(DOC_ENTRY)).thenReturn(Optional.empty());
+        devuelveLoQueGuarda();
+
+        Guia guia = conLista.sincronizarDesdeSap(deSapConDespachador("starken"));
+
+        assertEquals("STARKEN", guia.getTransportista());
+        assertTrue(guia.isRecibidaPorRepartidor());
+        verify(sincronizacionSap).empujar(guia);
+    }
+
+    @Test
+    void unNombreEscritoAManoEnSapNoMarcaNada() {
+        GuiaService conLista = new GuiaService(guiaRepository, sincronizacionSap, rutaRepository, correoDespacho,
+                List.of(GuiaService.TRANSPORTISTAS_POR_DEFECTO.split(",")));
+        when(guiaRepository.findByDocEntry(DOC_ENTRY)).thenReturn(Optional.empty());
+        devuelveLoQueGuarda();
+
+        // "Otro" se puede elegir en la app, pero desde SAP no se distingue del nombre de una persona.
+        assertNull(conLista.sincronizarDesdeSap(deSapConDespachador("Transportes Pérez")).getTransportista());
+    }
+
+    @Test
+    void laListaPorDefectoEsLaMismaEnLaPropiedadYEnElCodigo() throws Exception {
+        java.util.Properties props = new java.util.Properties();
+        // Por ruta y no por classpath: el application.properties de los tests tapa al de main.
+        try (var in = java.nio.file.Files.newInputStream(java.nio.file.Path.of("src/main/resources/application.properties"))) {
+            props.load(in);
+        }
+        assertEquals("${GUIAS_TRANSPORTISTAS:" + GuiaService.TRANSPORTISTAS_POR_DEFECTO + "}",
+                props.getProperty("guias.transportistas"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Trans\u0000portes", "Trans\tportes\u0007"})
+    void unNombreConCaracteresDeControlEsBadRequest(String nombre) {
+        ApiException e = assertThrows(ApiException.class, () -> service.definirTransportista(1L, nombre));
+
+        assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+        verify(guiaRepository, never()).findById(any());
+    }
+
+    @Test
     void unDespachadorQueNoEsUnTransportistaNoMarcaNada() {
         when(guiaRepository.findByDocEntry(DOC_ENTRY)).thenReturn(Optional.empty());
         devuelveLoQueGuarda();

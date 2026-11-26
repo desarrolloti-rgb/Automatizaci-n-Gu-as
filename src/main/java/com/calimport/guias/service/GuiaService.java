@@ -450,6 +450,9 @@ public class GuiaService {
         if (deLaLista.isPresent()) {
             return deLaLista.get();
         }
+        if (limpio.chars().anyMatch(Character::isISOControl)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "El nombre del transportista tiene caracteres no válidos");
+        }
         if (limpio.length() > EstadoLogistico.LARGO_DESPACHADOR) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "El nombre del transportista no puede pasar de "
                     + EstadoLogistico.LARGO_DESPACHADOR + " caracteres, que es lo que cabe en SAP");
