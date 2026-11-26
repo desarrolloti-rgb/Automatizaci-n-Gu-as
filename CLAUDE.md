@@ -323,7 +323,14 @@ recorrido sin poder tocarla. El orden de esa ruta salta un número; no se reopti
     con `U_Despachador = SAMEX`.
 
   Desmarcarla, o asignarle un repartidor (`reasignar`), la vuelve a "por retirar" (`P`). La
-  lista de los que se pueden elegir sale de `GUIAS_TRANSPORTISTAS`. Una guía con transportista
+  lista del selector sale de `GUIAS_TRANSPORTISTAS`; sin definir, la lista "Empresa de
+  transporte" del formulario Datos de entrega de SAP (SAMEX, STARKEN, Chilexpress, Estafeta
+  Express, PDQ, desde el 2026-11-26). **Además acepta cualquier otro nombre** ("Otro" en la app):
+  va tal cual a `U_Despachador` y no se agrega a la lista, con hasta 25 caracteres (lo que mide
+  el campo; uno más largo es 400, porque Service Layer lo dejaría vacío sin avisar). Uno escrito
+  como uno de la lista queda como el de la lista ("samex" → "SAMEX"). Solo SAMEX tiene lector:
+  los demás quedan recibidos y pendientes. Una guía creada en SAP con un `U_Despachador` de la
+  lista llega marcada; con uno fuera de ella, no. Una guía con transportista
   no entra en `POST /api/rutas`. El pie solo deja una pista, `transportista_footer`, que se
   refresca en cada sincronización.
 - **El estado lo trae un lector del portal** (`../samex`, un Cloud Run Job: Samex no tiene API).

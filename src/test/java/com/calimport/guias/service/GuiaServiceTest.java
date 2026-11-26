@@ -734,24 +734,50 @@ class GuiaServiceTest {
         assertEquals("SAMEX", service.definirTransportista(1L, " samex ").getTransportista());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"CHILEXPRESS", "Calimport"})
-    void unTransportistaFueraDeLaListaEsBadRequest(String otro) {
-        ApiException e = assertThrows(ApiException.class, () -> service.definirTransportista(1L, otro));
+    @Test
+    void otroEscritoAManoVaTalCualSinEspaciosDeMasYQuedaRecibido() {
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaConRepartidor()));
+        devuelveLoQueGuarda();
+
+        // "Otro" en el selector: un transportista que no está en la lista de SAP.
+        Guia resultado = service.definirTransportista(1L, "  Transportes   Pérez ");
+
+        assertEquals("Transportes Pérez", resultado.getTransportista());
+        assertNull(resultado.getRepartidorId());
+        assertTrue(resultado.isRecibidaPorRepartidor());
+        verify(rutaRepository).quitarGuiaDeRutas(1L);
+        verify(sincronizacionSap).empujar(resultado);
+        // No se agrega a la lista del selector.
+        assertEquals(List.of("SAMEX"), service.transportistas());
+    }
+
+    @Test
+    void otroQueNoCabeEnUDespachadorEsBadRequestAntesDeTocarLaBd() {
+        String largo = "Transportes Interregionales del Sur"; // 35: U_Despachador mide 25
+
+        ApiException e = assertThrows(ApiException.class, () -> service.definirTransportista(1L, largo));
 
         assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
-        // Se valida antes de tocar la BD.
         verify(guiaRepository, never()).findById(any());
     }
 
     @Test
-    void sinTransportistasConfiguradosNoSePuedeMarcarNinguna() {
+    void otroDeExactamente25CaracteresSiSePuede() {
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaPendiente()));
+        devuelveLoQueGuarda();
+        String justo = "A".repeat(25);
+
+        assertEquals(justo, service.definirTransportista(1L, justo).getTransportista());
+    }
+
+    @Test
+    void sinListaConfiguradaIgualSePuedeEscribirUnoAMano() {
         GuiaService sinLista = new GuiaService(guiaRepository, sincronizacionSap, rutaRepository,
                 correoDespacho, List.of());
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaPendiente()));
+        devuelveLoQueGuarda();
 
-        ApiException e = assertThrows(ApiException.class, () -> sinLista.definirTransportista(1L, "SAMEX"));
-
-        assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+        assertEquals("STARKEN", sinLista.definirTransportista(1L, "STARKEN").getTransportista());
     }
 
     @Test

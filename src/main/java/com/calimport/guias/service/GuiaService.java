@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -17,6 +18,7 @@ import com.calimport.guias.model.OrigenDireccion;
 import com.calimport.guias.model.OrigenHorario;
 import com.calimport.guias.repository.GuiaRepository;
 import com.calimport.guias.repository.RutaRepository;
+import com.calimport.guias.sap.EstadoLogistico;
 import com.calimport.guias.sap.FooterDespacho;
 import com.calimport.guias.sap.GuiaSap;
 import com.calimport.guias.security.UsuarioActual;
@@ -25,6 +27,9 @@ import com.calimport.guias.utils.ApiException;
 @Service
 public class GuiaService {
 
+    /** Los de la lista "Empresa de transporte" de SAP (Datos de entrega), escritos como ahí. */
+    static final String TRANSPORTISTAS_POR_DEFECTO = "SAMEX,STARKEN,Chilexpress,Estafeta Express,PDQ";
+
     private GuiaRepository guiaRepository;
     private final SincronizacionSapService sincronizacionSap;
     private final RutaRepository rutaRepository;
@@ -32,12 +37,13 @@ public class GuiaService {
     private final List<String> transportistas;
 
     /**
-     * @param transportistas los transportistas externos que bodega puede elegir
-     *     ({@code guias.transportistas}, "SAMEX"). Vacío = no se puede marcar ninguna guía.
+     * @param transportistas los transportistas externos del selector de bodega
+     *     ({@code guias.transportistas}): los de la lista "Empresa de transporte" de SAP. Fuera de
+     *     ellos bodega puede escribir otro a mano ("Otro"), que no se agrega a la lista.
      */
     public GuiaService(GuiaRepository guiaRepository, SincronizacionSapService sincronizacionSap,
                        RutaRepository rutaRepository, CorreoDespachoService correoDespacho,
-                       @Value("${guias.transportistas:SAMEX}") List<String> transportistas) {
+                       @Value("${guias.transportistas:" + TRANSPORTISTAS_POR_DEFECTO + "}") List<String> transportistas) {
         this.guiaRepository = guiaRepository;
         this.sincronizacionSap = sincronizacionSap;
         this.rutaRepository = rutaRepository;
@@ -201,7 +207,7 @@ public class GuiaService {
         return texto == null || texto.length() <= largo ? texto : texto.substring(0, largo);
     }
 
-    /** Los transportistas externos que bodega puede elegir, para el selector de la tabla. */
+    /** Los transportistas externos del selector de la tabla. "Otro" no está: es texto libre. */
     public List<String> transportistas() {
         return transportistas;
     }
@@ -393,7 +399,8 @@ public class GuiaService {
 
     /**
      * Bodega elige que la guía la lleve un transportista externo ("Despacho externo: SAMEX"), o
-     * se lo quita con {@code null}. Es la otra opción del selector del repartidor, así que
+     * se lo quita con {@code null}. Puede ser uno de la lista o uno escrito a mano ("Otro"), que
+     * va tal cual a {@code U_Despachador} y no se agrega a la lista. Es la otra opción del selector del repartidor, así que
      * marcarla le quita el repartidor y la saca de su ruta; asignarle un repartidor
      * ({@link #reasignar}) le quita el transportista.
      *
@@ -428,19 +435,26 @@ public class GuiaService {
         return transportistas.stream().filter(t -> t.equalsIgnoreCase(despachador.strip())).findFirst().orElse(null);
     }
 
-    /** El nombre tal como está en la lista ("samex " → "SAMEX"); null si no viene ninguno. */
+    /**
+     * El transportista como se guarda y como va a {@code U_Despachador}: el de la lista escrito
+     * como ahí ("samex " → "SAMEX"), o el escrito a mano sin espacios de más. Null si no viene
+     * ninguno. El escrito a mano no puede pasar del largo del campo en SAP: Service Layer no
+     * avisa cuando un valor no cabe, deja el campo vacío.
+     */
     private String transportistaPermitido(String pedido) {
         if (pedido == null || pedido.isBlank()) {
             return null;
         }
-        String limpio = pedido.trim();
-        return transportistas.stream()
-                .filter(t -> t.equalsIgnoreCase(limpio))
-                .findFirst()
-                .orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST, transportistas.isEmpty()
-                        ? "No hay transportistas externos configurados (GUIAS_TRANSPORTISTAS)"
-                        : "Transportista desconocido: " + limpio + ". Se puede elegir: "
-                                + String.join(", ", transportistas)));
+        String limpio = pedido.strip().replaceAll("\\s+", " ");
+        Optional<String> deLaLista = transportistas.stream().filter(t -> t.equalsIgnoreCase(limpio)).findFirst();
+        if (deLaLista.isPresent()) {
+            return deLaLista.get();
+        }
+        if (limpio.length() > EstadoLogistico.LARGO_DESPACHADOR) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "El nombre del transportista no puede pasar de "
+                    + EstadoLogistico.LARGO_DESPACHADOR + " caracteres, que es lo que cabe en SAP");
+        }
+        return limpio;
     }
 
     private Guia obtenerPendiente(Long id) {

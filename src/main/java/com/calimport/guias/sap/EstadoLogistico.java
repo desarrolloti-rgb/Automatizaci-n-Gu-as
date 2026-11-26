@@ -64,7 +64,7 @@ public final class EstadoLogistico {
     // nada, y la más larga posible (dominio + /api/evidencia/guia-<id>-<uuid>.webp) suma 96
     // con un id de 6 dígitos (SincronizacionSapServiceTest lo comprueba).
     // En CALIMPORT_TEST no caben ni el nombre ni la URL: ahí llegan vacíos.
-    static final int LARGO_DESPACHADOR = 25;
+    public static final int LARGO_DESPACHADOR = 25;
     static final int LARGO_MOTIVO_RECHAZO = 20;
 
     private EstadoLogistico() {
