@@ -102,6 +102,14 @@ public class AlmacenamientoFotos {
         return new FotoGuardada(PREFIJO_URL + nombre, sha256(contenido));
     }
 
+    /**
+     * El comprobante que sube bodega al cerrar una guía de un transportista sin lector: el PDF o
+     * la foto que le mandó el transportista. Se decide por el contenido, como en los otros dos.
+     */
+    public FotoGuardada guardarComprobante(Long guiaId, byte[] contenido) {
+        return contenido != null && esPdf(contenido) ? guardarPdf(guiaId, contenido) : guardar(guiaId, contenido);
+    }
+
     static boolean esPdf(byte[] b) {
         return b.length >= 5 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F' && b[4] == '-';
     }

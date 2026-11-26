@@ -557,6 +557,50 @@ public class GuiaService {
         return guardarYReflejar(guia);
     }
 
+    /** El transportista cuyas guías cierra su lector ({@code samex-sync}) y no bodega. */
+    static final String TRANSPORTISTA_CON_LECTOR = "SAMEX";
+
+    /**
+     * La guía que bodega puede dar por entregada: pendiente y de un transportista externo sin
+     * lector (STARKEN, Chilexpress, uno escrito a mano…). Se pregunta antes de guardar el
+     * comprobante, para no dejar archivos de una guía que no se puede cerrar.
+     */
+    @Transactional(readOnly = true)
+    public Guia validarEntregaPorBodega(Long id) {
+        Guia guia = obtenerPorId(id);
+        validarQuePuedaResolverse(guia);
+        if (guia.getTransportista() == null) {
+            throw new ApiException(HttpStatus.CONFLICT, "La guía folio " + guia.getFolio()
+                    + " no va por un transportista externo: la entrega su repartidor");
+        }
+        if (TRANSPORTISTA_CON_LECTOR.equals(guia.getTransportista())) {
+            throw new ApiException(HttpStatus.CONFLICT, "La guía folio " + guia.getFolio()
+                    + " la cierra el lector de " + TRANSPORTISTA_CON_LECTOR + " con su prueba de entrega");
+        }
+        return guia;
+    }
+
+    /**
+     * Bodega da por entregada una guía de un transportista externo sin lector, cuando el
+     * transportista le confirma la entrega. Es la única forma de cerrarlas: el repartidor no las
+     * ve y la sincronización solo trae guías abiertas.
+     *
+     * <p>Como la de Samex: la hora es la de ahora (cuando bodega lo anota), el cliente no recibe
+     * el correo de despacho y a SAP va como E con el transportista. El comprobante (foto o PDF del
+     * transportista) es opcional; sin él, {@code U_UrlFoto} queda vacío.
+     *
+     * @param urlEvidencia el comprobante ya guardado, o null si no hay
+     */
+    @Transactional
+    public Guia entregarPorBodega(Long id, String urlEvidencia, String hashEvidencia) {
+        Guia guia = validarEntregaPorBodega(id);
+        guia.setEstado(EstadoGuia.ENTREGADA);
+        guia.setFechaEntrega(Instant.now());
+        guia.setUrlFoto(urlEvidencia);
+        guia.setHashFoto(hashEvidencia);
+        return guardarYReflejar(guia);
+    }
+
     /**
      * Cliente rechazó el despacho completo. El motivo es obligatorio y queda guardado: es la
      * evidencia del rechazo, lo que la foto es de la entrega.

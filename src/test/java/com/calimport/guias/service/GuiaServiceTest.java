@@ -752,6 +752,56 @@ class GuiaServiceTest {
     }
 
     @Test
+    void bodegaCierraUnaDeUnTransportistaSinLectorSinCorreoYAvisaASap() {
+        Guia deStarken = guiaPendiente();
+        deStarken.setTransportista("STARKEN");
+        deStarken.setRecibidaPorRepartidor(true);
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(deStarken));
+        devuelveLoQueGuarda();
+        Instant antes = Instant.now();
+
+        Guia resultado = service.entregarPorBodega(1L, "/api/fotos/guia-1-x.pdf", "abc");
+
+        assertEquals(EstadoGuia.ENTREGADA, resultado.getEstado());
+        assertFalse(resultado.getFechaEntrega().isBefore(antes));
+        assertEquals("/api/fotos/guia-1-x.pdf", resultado.getUrlFoto());
+        assertEquals("STARKEN", resultado.getTransportista());
+        // Como las de Samex: el cliente no recibe el correo de despacho.
+        verify(correoDespacho, never()).programar(any());
+        verify(sincronizacionSap).empujar(resultado);
+    }
+
+    @Test
+    void bodegaLaPuedeCerrarSinComprobante() {
+        Guia aMano = guiaPendiente();
+        aMano.setTransportista("Transportes Pérez");
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(aMano));
+        devuelveLoQueGuarda();
+
+        Guia resultado = service.entregarPorBodega(1L, null, null);
+
+        assertEquals(EstadoGuia.ENTREGADA, resultado.getEstado());
+        assertNull(resultado.getUrlFoto());
+    }
+
+    @Test
+    void bodegaNoCierraUnaDeSamexNiUnaDeRepartidorNiUnaResuelta() {
+        Guia samex = guiaDeSamex();
+        Guia resuelta = guiaPendiente();
+        resuelta.setTransportista("STARKEN");
+        resuelta.setEstado(EstadoGuia.ENTREGADA);
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(samex));
+        when(guiaRepository.findById(2L)).thenReturn(Optional.of(guiaConRepartidor()));
+        when(guiaRepository.findById(3L)).thenReturn(Optional.of(resuelta));
+
+        for (long id : new long[] {1L, 2L, 3L}) {
+            ApiException e = assertThrows(ApiException.class, () -> service.entregarPorBodega(id, null, null));
+            assertEquals(HttpStatus.CONFLICT, e.getStatus());
+        }
+        verify(guiaRepository, never()).save(any());
+    }
+
+    @Test
     void otroQueNoCabeEnUDespachadorEsBadRequestAntesDeTocarLaBd() {
         String largo = "Transportes Interregionales del Sur"; // 35: U_Despachador mide 25
 
