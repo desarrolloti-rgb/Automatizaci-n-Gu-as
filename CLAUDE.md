@@ -210,15 +210,16 @@ El estado vive en SAP en cuatro UDF de `DeliveryNotes`, y la app los mantiene al
 | `U_Despachador` | Nombre de quien la lleva. Se limpia al volver a `P` |
 | `U_UrlFoto` | La evidencia de la entrega, absoluta (`guias.url-publica` + la ruta) |
 | `U_MotivoRech` | Por qué la rechazaron. Se limpia al volver a `P` |
-| `U_Dateguia` · `U_Horaguia` | Fecha y hora de la entrega (`fecha_entrega`, hora de Chile, al minuto). Solo en `E`; null en los demás. Detrás de su propio switch (ver abajo) |
+| `U_DateGuia` · `U_HoraGuia` | Fecha y hora de la entrega (`fecha_entrega`, hora de Chile, al minuto). Solo en `E`; null en los demás. Detrás de su propio switch (ver abajo) |
 
-**`U_Dateguia` y `U_Horaguia` existen en TEST y no en PRODUCTIVO** (comprobado el
-05-11-2026 contra el Service Layer: en PRODUCTIVO responde `Property 'U_Dateguia' of
-'Document' is invalid`). Por eso no van con `GUIAS_SAP_UDF_ESTADO` sino con
-`GUIAS_SAP_UDF_FECHA_ENTREGA` (default `false`): nombrar un UDF que no existe hace que SAP
-rechace **el PATCH entero** con 400, y con ellos adentro dejarían de llegar también el
-estado y la foto de todas las guías. Prueba lo tiene en `true`; producción se activa recién
-cuando estén creados allá. Son la hora en que el repartidor cerró la guía, no la de
+**`U_DateGuia` y `U_HoraGuia` existen en TEST y, desde el 27-11-2026, en PRODUCTIVO** (el
+05-11-2026 PRODUCTIVO respondía `Property 'U_Dateguia' of 'Document' is invalid`). Van con
+`GUIAS_SAP_UDF_FECHA_ENTREGA` (default `false`) y no con `GUIAS_SAP_UDF_ESTADO`: nombrar un
+UDF que no existe hace que SAP rechace **el PATCH entero** con 400, y con ellos adentro
+dejarían de llegar también el estado y la foto de todas las guías. Prueba y producción lo
+tienen en `true` (producción desde el 27-11-2026). **El nombre va con esas mayúsculas**: con
+`U_Dateguia` Service Layer responde 204 sin error y deja el campo vacío (pasó en PRODUCTIVO el
+27-11-2026; `EstadoLogisticoTest` fija los nombres). Son la hora en que el repartidor cerró la guía, no la de
 `fecha_foto_en_sap`. La fecha va como `yyyy-MM-dd` y la hora como `HH:mm:00`, el mismo
 formato en que Service Layer la devuelve (un UDF de hora no guarda segundos); los dos se
 calculan en `America/Santiago` porque la VM corre en UTC.
