@@ -263,4 +263,53 @@ class RutaControllerTest {
         mockMvc.perform(get("/api/rutas/historial").header("Authorization", jefe))
                 .andExpect(status().isBadRequest());
     }
+
+    // --- historial del repartidor ---
+
+    @Test
+    void elRepartidorVeSuHistorialDeRutas() throws Exception {
+        LocalDate desde = LocalDate.of(2026, 9, 1);
+        LocalDate hasta = LocalDate.of(2026, 9, 15);
+        when(rutaService.historial(desde, hasta, 7)).thenReturn(List.of(new RutaResumen(1L, 7, "Juan Perez",
+                hasta, LocalTime.of(9, 30), EstadoRuta.COMPLETADA, true, 5, 4, 1, 0, 23.5, 12340, 12371, 31)));
+
+        mockMvc.perform(get("/api/rutas/mia/historial").header("Authorization", repartidor)
+                        .param("desde", "2026-09-01").param("hasta", "2026-09-15"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].repartidorId").value(7))
+                .andExpect(jsonPath("$[0].entregadas").value(4))
+                .andExpect(jsonPath("$[0].fecha").value("2026-09-15"));
+    }
+
+    @Test
+    void elHistorialDelRepartidorSoloTraeLasSuyasAunqueNombreAOtro() throws Exception {
+        // El id sale del token: un repartidorId en la URL no le abre las rutas de otro.
+        when(rutaService.historial(any(), any(), any())).thenReturn(List.of());
+
+        mockMvc.perform(get("/api/rutas/mia/historial").header("Authorization", repartidor)
+                        .param("desde", "2026-09-01").param("hasta", "2026-09-15").param("repartidorId", "8"))
+                .andExpect(status().isOk());
+
+        verify(rutaService).historial(LocalDate.of(2026, 9, 1), LocalDate.of(2026, 9, 15), 7);
+        verify(rutaService, never()).historial(any(), any(), eq(8));
+    }
+
+    @Test
+    void elJefeDeBodegaNoUsaElHistorialDelRepartidor() throws Exception {
+        mockMvc.perform(get("/api/rutas/mia/historial").header("Authorization", jefe)
+                        .param("desde", "2026-09-01").param("hasta", "2026-09-15"))
+                .andExpect(status().isForbidden());
+
+        verify(rutaService, never()).historial(any(), any(), any());
+    }
+
+    @Test
+    void elHistorialDelRepartidorSinFechasEsBadRequest() throws Exception {
+        // Sin fechas el servicio no puede caer a "todos": recibe siempre el id del token.
+        when(rutaService.historial(null, null, 7))
+                .thenThrow(new ApiException(HttpStatus.BAD_REQUEST, "Indica desde y hasta qué fecha"));
+
+        mockMvc.perform(get("/api/rutas/mia/historial").header("Authorization", repartidor))
+                .andExpect(status().isBadRequest());
+    }
 }

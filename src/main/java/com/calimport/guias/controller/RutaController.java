@@ -79,6 +79,20 @@ public class RutaController {
     }
 
     /**
+     * El historial del repartidor que inició sesión: el mismo de bodega, pero solo sus rutas.
+     * El id sale del token, nunca de la URL, así no puede pedir las de otro. Cada ruta se abre
+     * con {@link #mia} y su fecha.
+     */
+    @GetMapping("/mia/historial")
+    @PreAuthorize("hasRole('Despachador')")
+    public List<RutaResumen> miHistorial(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate desde,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate hasta,
+            Authentication authentication) {
+        return rutaService.historial(desde, hasta, UsuarioActual.de(authentication).employeeId());
+    }
+
+    /**
      * El repartidor anota lo que marca el odómetro al salir o al terminar, en su ruta de hoy:
      * es el kilometraje real contra el que bodega compara el plan.
      */
