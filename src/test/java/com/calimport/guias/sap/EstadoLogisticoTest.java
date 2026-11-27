@@ -218,6 +218,19 @@ class EstadoLogisticoTest {
     }
 
     @Test
+    void losCamposDeLaEntregaVanConElNombreExactoDeSap() {
+        // Service Layer acepta el nombre con otras mayúsculas sin dar error, pero no guarda el
+        // valor: con "U_Dateguia" la guía llegaba a PRODUCTIVO con DateGuia vacío (27-11-2026).
+        Guia g = guia();
+        g.setEstado(EstadoGuia.ENTREGADA);
+        g.setFechaEntrega(Instant.parse("2026-11-04T19:41:21Z"));
+
+        Map<String, Object> campos = EstadoLogistico.camposFechaEntrega(g);
+
+        assertEquals(Map.of("U_DateGuia", "2026-11-04", "U_HoraGuia", "16:41:00"), campos);
+    }
+
+    @Test
     void unaEntregaDeNocheNoSeCorreAlDiaSiguiente() {
         // La VM corre en UTC: 02:30 UTC del 5 es todavía el 4 a las 23:30 en Santiago.
         Guia g = guia();

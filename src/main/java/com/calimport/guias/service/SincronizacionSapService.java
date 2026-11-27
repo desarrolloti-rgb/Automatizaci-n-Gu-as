@@ -47,7 +47,7 @@ public class SincronizacionSapService {
     private final boolean udfFechaEntrega;
 
     /**
-     * @param udfFechaEntrega si existen {@code U_Dateguia} y {@code U_Horaguia}. Va aparte
+     * @param udfFechaEntrega si existen {@code U_DateGuia} y {@code U_HoraGuia}. Va aparte
      *     de {@code udfDisponible} porque se crearon después y no están en todas las bases:
      *     pedir un UDF que no existe hace que SAP rechace el PATCH completo, y entonces
      *     tampoco llegarían el estado ni la foto.

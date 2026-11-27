@@ -43,8 +43,8 @@ public final class EstadoLogistico {
     public static final String CAMPO_DESPACHADOR = "U_Despachador";
     public static final String CAMPO_URL_FOTO = "U_UrlFoto";
     public static final String CAMPO_MOTIVO_RECHAZO = "U_MotivoRech";
-    public static final String CAMPO_FECHA_ENTREGA = "U_Dateguia";
-    public static final String CAMPO_HORA_ENTREGA = "U_Horaguia";
+    public static final String CAMPO_FECHA_ENTREGA = "U_DateGuia";
+    public static final String CAMPO_HORA_ENTREGA = "U_HoraGuia";
 
     // SAP guarda fecha y hora sin zona, en la hora de la empresa (así viene DocTime), y la
     // VM corre en UTC: una entrega a las 22:00 de Santiago caería al día siguiente si se
@@ -113,7 +113,7 @@ public final class EstadoLogistico {
     }
 
     /**
-     * Cuándo se entregó la guía, para {@code U_Dateguia} y {@code U_Horaguia}.
+     * Cuándo se entregó la guía, para {@code U_DateGuia} y {@code U_HoraGuia}.
      *
      * <p>Va aparte de {@link #cuerpoPatch} porque son UDF más nuevos que los del estado y
      * no existen en todas las bases: al 05-11-2026 están en CALIMPORT_TEST pero no en
