@@ -167,7 +167,9 @@ public class RutaService {
 
         LocalDate hoy = LocalDate.now(config.zona());
         return rutas.stream().map(ruta -> {
-            Map<EstadoGuia, Long> c = conteos.getOrDefault(ruta.getId(), Map.of());
+            // Un HashMap vacío y no Map.of(): una ruta sin paradas contadas (sus guías se
+            // reasignaron) llega acá, y Map.of().containsKey(null) lanza NullPointerException.
+            Map<EstadoGuia, Long> c = conteos.getOrDefault(ruta.getId(), new HashMap<>());
             int entregadas = c.getOrDefault(EstadoGuia.ENTREGADA, 0L).intValue();
             int rechazadas = c.getOrDefault(EstadoGuia.RECHAZADA, 0L).intValue();
             int pendientes = c.containsKey(null) ? c.get(null).intValue() : 0;

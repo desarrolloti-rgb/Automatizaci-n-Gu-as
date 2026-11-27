@@ -690,6 +690,24 @@ class RutaServiceTest {
     }
 
     @Test
+    void unaRutaSinParadasContadasNoRompeElHistorial() {
+        // Caso real en /gd-prueba/ el 27-11: una ruta cuyas guías se reasignaron no tiene filas en
+        // contarParadas, y Map.of().containsKey(null) lanzaba NullPointerException (500).
+        Ruta vacia = rutaDelHistorial(3L, REPARTIDOR, FECHA, false);
+        Ruta conParadas = rutaDelHistorial(4L, 8, FECHA, false);
+        when(rutaRepository.findByFechaBetweenOrderByFechaDescRepartidorIdAsc(FECHA, FECHA))
+                .thenReturn(List.of(vacia, conParadas));
+        when(rutaRepository.contarParadas(List.of(3L, 4L))).thenReturn(List.of(conteo(4L, null, 2)));
+        when(repartidorService.listar()).thenReturn(List.of());
+
+        var filas = service.historial(FECHA, FECHA, null);
+
+        assertEquals(0, filas.get(0).paradas());
+        assertEquals(0, filas.get(0).pendientes());
+        assertEquals(2, filas.get(1).pendientes());
+    }
+
+    @Test
     void unHistorialVacioNoConsultaLasParadas() {
         when(rutaRepository.findByFechaBetweenOrderByFechaDescRepartidorIdAsc(any(), any())).thenReturn(List.of());
 
