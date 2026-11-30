@@ -82,7 +82,19 @@ public class GuiaSyncService {
         int descartadas = 0;
         int retiros = 0;
         int externas = 0;
+        // Estas dos van solo al log y no a la respuesta: son ventas que nadie lleva y documentos
+        // internos de SAP, no algo que bodega tenga que revisar. De las cerradas queda el folio,
+        // para poder responder por que no llego una guia si el pie se escribio de otra forma.
+        List<String> cerradasSinDespacho = new ArrayList<>();
+        int anulaciones = 0;
         for (JsonNode fila : value) {
+            // El documento que SAP crea al anular una guia trae los datos de la original, y puede
+            // traer su mismo pie: sin esto entraria como una guia mas. La anulada en si ya no
+            // llega (Cancelled eq 'tNO' en SapClient).
+            if (esAnulacion(fila)) {
+                anulaciones++;
+                continue;
+            }
             // El retiro en local y el despachador externo se miran antes de mapear: esas
             // guias no las lleva un repartidor de Calimport, asi que no tiene sentido ni
             // geocodificarlas ni mostrarlas en la lista de reparto.
@@ -93,6 +105,14 @@ public class GuiaSyncService {
             }
             if (pie.vaPorTransportista(transportistasExternos)) {
                 externas++;
+                continue;
+            }
+            // Una guia cerrada en SAP entra solo si el pie dice despacho: "guia y factura" la
+            // cierra al facturarla, antes de que salga el camion, y casi todas las demas cerradas
+            // son ventas que nadie lleva. A las abiertas no se les pide nada nuevo: su direccion
+            // puede venir solo en la ficha del cliente.
+            if (estaCerrada(fila) && !pie.diceDespacho()) {
+                cerradasSinDespacho.add(identificador(fila));
                 continue;
             }
             GuiaSap guia = mapear(fila);
@@ -108,9 +128,50 @@ public class GuiaSyncService {
         }
 
         log.info("Sincronizacion {} a {}: {} guias, {} filas descartadas, {} de retiro en local, "
-                        + "{} de despachador externo",
-                desde, hasta == null ? "hoy" : hasta, guias.size(), descartadas, retiros, externas);
+                        + "{} de despachador externo, {} cerradas sin despacho, {} anulaciones",
+                desde, hasta == null ? "hoy" : hasta, guias.size(), descartadas, retiros, externas,
+                cerradasSinDespacho.size(), anulaciones);
+        if (!cerradasSinDespacho.isEmpty()) {
+            log.info("Guias cerradas en SAP que no se importan porque el pie no dice despacho: {}",
+                    resumen(cerradasSinDespacho));
+        }
         return new Resultado(guias.size(), descartadas, retiros, externas);
+    }
+
+    /** Tope de folios por línea de log: un rango largo puede traer cientos de ventas de mesón. */
+    private static final int MAX_FOLIOS_EN_LOG = 50;
+
+    private static String resumen(List<String> folios) {
+        if (folios.size() <= MAX_FOLIOS_EN_LOG) {
+            return String.join(", ", folios);
+        }
+        return String.join(", ", folios.subList(0, MAX_FOLIOS_EN_LOG))
+                + " y " + (folios.size() - MAX_FOLIOS_EN_LOG) + " mas";
+    }
+
+    /** El folio, que es lo que bodega busca; el DocEntry si la fila no lo trae. */
+    private static String identificador(JsonNode fila) {
+        String folio = textoDe(fila, "FolioNumber");
+        return folio.isEmpty() ? "DocEntry " + textoDe(fila, "DocEntry") : "folio " + folio;
+    }
+
+    /**
+     * Cerrada en SAP. Una fila sin el campo se toma como abierta, que es como se trataron todas
+     * mientras la consulta exigió guías abiertas.
+     */
+    private static boolean estaCerrada(JsonNode fila) {
+        String estado = textoDe(fila, "DocumentStatus");
+        return !estado.isEmpty() && !"bost_Open".equals(estado);
+    }
+
+    /**
+     * La guía anulada, o el documento de anulación que SAP crea al anularla: {@code CancelStatus}
+     * distinto de {@code csNo}. Sin el campo se toma como vigente, igual que en el informe del
+     * Panel de Facturadores.
+     */
+    private static boolean esAnulacion(JsonNode fila) {
+        String estado = textoDe(fila, "CancelStatus");
+        return !estado.isEmpty() && !"csNo".equals(estado);
     }
 
     /**

@@ -12,6 +12,9 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Lo que Guías necesita de SAP: el repartidor que inicia sesión, las guías por despachar, su
@@ -39,6 +42,13 @@ public class SapClient {
      * <p>El {@code $select} importa: sin él, SAP devuelve el documento completo con todas
      * sus líneas (cientos de campos por guía). Acotarlo baja la respuesta a una fracción.
      *
+     * <p>Lee todas las páginas y las devuelve en un solo {@code value}, en el orden de SAP.
+     * Service Layer entrega 20 por página si no se le pide otra cosa, y antes se leía solo la
+     * primera: en un día con más guías pendientes, el resto no llegaba nunca. Si la primera
+     * respuesta no trae {@code value} se devuelve como llegó, y la sincronización lo informa;
+     * si falta en una página siguiente, lanza, porque tomarla como "no hay más" dejaría guías
+     * fuera sin aviso.
+     *
      * @param filtroExtra condición OData opcional que se suma a la fecha, para separar las
      *     guías que despacha Calimport de las que retira el cliente. Sale de configuración
      *     y no de la request: todavía no está confirmado cuál es el criterio correcto en
@@ -49,8 +59,12 @@ public class SapClient {
         // Se arma de una sola vez: la lambda de abajo solo puede capturar variables que no
         // se reasignan ("effectively final"), asi que un filter += aca no compila.
         //
-        // DocumentStatus eq 'bost_Open' va siempre: la guia tiene que seguir abierta
-        // contablemente, y una cerrada o anulada en SAP no se reparte.
+        // No se exige que la guia siga abierta (DocumentStatus): "guia y factura" la cierra al
+        // facturarla, antes de que salga el camion, y con esa condicion esas guias no llegaban
+        // nunca al portal. Que guia cerrada se despacha lo decide GuiaSyncService con el pie.
+        // Las anuladas si quedan fuera, con Cancelled eq 'tNO': es el filtro que ya usa el
+        // informe del Panel de Facturadores sobre las mismas DeliveryNotes. El documento de
+        // anulacion que SAP crea al anular se reconoce por CancelStatus, en GuiaSyncService.
         //
         // El estado logistico se pide solo si el UDF existe en esta instalacion. Pedirlo
         // cuando no existe no devuelve vacio: SAP responde 400 "Property 'U_EstadoLog' of
@@ -64,7 +78,7 @@ public class SapClient {
         // sincronizacion trae cero guias, que es lo que paso al probarlo.
         // "hasta" es opcional y va incluido: DocDate no lleva hora (SAP la guarda siempre a
         // medianoche), asi que "le 2026-09-23" trae todas las guias de ese dia.
-        String base = "DocDate ge '" + desde + "' and DocumentStatus eq 'bost_Open'";
+        String base = "DocDate ge '" + desde + "' and Cancelled eq 'tNO'";
         String porRango = hasta == null ? base : base + " and DocDate le '" + hasta + "'";
         String porFecha = conEstadoLogistico
                 ? porRango + " and (U_EstadoLog eq 'P' or U_EstadoLog eq null)"
@@ -73,20 +87,75 @@ public class SapClient {
                 ? porFecha
                 : porFecha + " and (" + filtroExtra + ")";
         // U_Despachador es un UDF, como U_EstadoLog: se pide solo si existen en esta instalacion.
-        // Es donde bodega deja "SAMEX" al crear la guia en SAP.
+        // Es donde bodega deja "SAMEX" al crear la guia en SAP. DocumentStatus y CancelStatus
+        // son estandar y los usa GuiaSyncService: una guia cerrada entra solo si el pie dice
+        // despacho, y el documento de anulacion no entra.
         String campos = "DocEntry,FolioNumber,DocDate,CardName,Address,Address2,Comments,ClosingRemarks"
+                + ",DocumentStatus,CancelStatus"
                 + (conEstadoLogistico ? ",U_Despachador" : "");
 
-        return sessionManager.executeWithSession(cookie ->
-                sessionManager.getRestClient().get()
-                        // ClosingRemarks es el pie del documento (T0.[Footer] en una consulta):
-                        // ahi viene escrita la direccion de despacho real y el horario de
-                        // recepcion. Es campo estandar de SAP, no un UDF, asi que pedirlo no
-                        // corre el riesgo del 400 que tienen los U_*.
-                        .uri("/DeliveryNotes?$filter={filter}&$select=" + campos + "&$orderby=DocEntry", filter)
-                        .header("Cookie", cookie)
-                        .retrieve()
-                        .body(JsonNode.class));
+        ObjectNode todas = JsonNodeFactory.instance.objectNode();
+        ArrayNode filas = todas.putArray("value");
+        Integer ultimoDocEntry = null;
+        for (int pagina = 0; pagina < MAX_PAGINAS_GUIAS; pagina++) {
+            // Cada pagina sigue desde el ultimo DocEntry de la anterior, y no con $skip: el
+            // filtro depende de U_EstadoLog, y si mientras se pagina una guia ya leida pasa a T
+            // (la retira un repartidor), el conjunto se achica y $skip se saltaria una fila.
+            String filtroPagina = ultimoDocEntry == null ? filter : filter + " and DocEntry gt " + ultimoDocEntry;
+            String uri = "/DeliveryNotes?$filter={filter}&$select=" + campos + "&$orderby=DocEntry";
+            JsonNode respuesta = sessionManager.executeWithSession(cookie ->
+                    sessionManager.getRestClient().get()
+                            // ClosingRemarks es el pie del documento (T0.[Footer] en una consulta):
+                            // ahi viene escrita la direccion de despacho real y el horario de
+                            // recepcion. Es campo estandar de SAP, no un UDF, asi que pedirlo no
+                            // corre el riesgo del 400 que tienen los U_*.
+                            .uri(uri, filtroPagina)
+                            .header("Cookie", cookie)
+                            .header("Prefer", "odata.maxpagesize=" + GUIAS_POR_PAGINA)
+                            .retrieve()
+                            .body(JsonNode.class));
+            JsonNode value = respuesta == null ? null : respuesta.get("value");
+            if (value == null || !value.isArray()) {
+                if (pagina == 0) {
+                    return respuesta;
+                }
+                throw new IllegalStateException("SAP no devolvio un arreglo 'value' en la pagina "
+                        + (pagina + 1) + " de las guias");
+            }
+            value.forEach(filas::add);
+            if (!hayOtraPagina(respuesta) || value.isEmpty()) {
+                return todas;
+            }
+            ultimoDocEntry = mayorDocEntry(value);
+            if (ultimoDocEntry == null) {
+                throw new IllegalStateException("SAP devolvio una pagina de guias sin DocEntry: "
+                        + "no hay desde donde pedir la siguiente");
+            }
+        }
+        throw new IllegalStateException("SAP siguio paginando las guias despues de "
+                + MAX_PAGINAS_GUIAS + " paginas");
+    }
+
+    /** Guías por página. Con el {@code $select} acotado, cien filas son una respuesta liviana. */
+    private static final int GUIAS_POR_PAGINA = 100;
+    /** Tope de páginas de guías: si SAP repitiera el nextLink, el ciclo no termina nunca. */
+    private static final int MAX_PAGINAS_GUIAS = 50;
+
+    /** El mayor DocEntry de una página, o null si ninguna fila lo trae. */
+    private static Integer mayorDocEntry(JsonNode filas) {
+        Integer mayor = null;
+        for (JsonNode fila : filas) {
+            if (fila.hasNonNull("DocEntry")) {
+                int docEntry = fila.get("DocEntry").asInt();
+                mayor = mayor == null ? docEntry : Math.max(mayor, docEntry);
+            }
+        }
+        return mayor;
+    }
+
+    /** Service Layer avisa que hay más con {@code odata.nextLink} ({@code @odata.nextLink} en v2). */
+    private static boolean hayOtraPagina(JsonNode respuesta) {
+        return respuesta.hasNonNull("odata.nextLink") || respuesta.hasNonNull("@odata.nextLink");
     }
 
     /**
@@ -224,8 +293,7 @@ public class SapClient {
                     empleados.add(empleado);
                 }
             }
-            boolean hayMas = respuesta.hasNonNull("odata.nextLink") || respuesta.hasNonNull("@odata.nextLink");
-            if (!hayMas || value.isEmpty()) {
+            if (!hayOtraPagina(respuesta) || value.isEmpty()) {
                 return empleados;
             }
             saltar += value.size();

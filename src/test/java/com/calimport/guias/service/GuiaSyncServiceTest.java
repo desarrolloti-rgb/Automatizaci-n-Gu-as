@@ -530,4 +530,83 @@ class GuiaSyncServiceTest {
         verify(guiaService).sincronizarDesdeSap(sap(1, 187350L, "CORESA S.A.", "SAN NICOLAS 630",
                 "Recibe solo en la mañana llamar a Juan antes"));
     }
+
+    // --- Guías cerradas en SAP ("guía y factura") ---
+
+    @Test
+    void unaGuiaCerradaPorFacturaQueDiceDespachoSeImporta() {
+        // Emitir guía y factura juntas cierra la guía en SAP antes de que salga el camión. Mientras
+        // la sincronización exigió guías abiertas, estas nunca llegaron al portal.
+        ObjectNode cerrada = fila(46301, 240L, "CONSTRUCTORA SUR", "FRANCISCO DE CAMARGO 14317, SAN BERNARDO");
+        cerrada.put("DocumentStatus", "bost_Close");
+        cerrada.put("ClosingRemarks", "DESPACHAR A FRANCISCO DE CAMARGO 14317, SAN BERNARDO");
+        when(sapClient.fetchGuiasDeDespacho(DESDE, null, "", false)).thenReturn(respuestaCon(cerrada));
+
+        GuiaSyncService.Resultado resultado = service.sincronizarDesde(DESDE);
+
+        assertEquals(1, resultado.sincronizadas());
+        verify(guiaService).sincronizarDesdeSap(argThat(g -> g != null && g.folio() == 240L));
+    }
+
+    @Test
+    void unaGuiaCerradaQueNoDiceDespachoNoSeImporta() {
+        // Una venta facturada que nadie lleva: sin pie, o solo con las condiciones de pago.
+        ObjectNode sinPie = fila(1, 241L, "CLIENTE MESON", "SAN NICOLAS 630");
+        sinPie.put("DocumentStatus", "bost_Close");
+        ObjectNode soloPago = fila(2, 242L, "CLIENTE CHEQUE", "SAN NICOLAS 630");
+        soloPago.put("DocumentStatus", "bost_Close");
+        soloPago.put("ClosingRemarks", "CHEQUE A 30 DIAS CON CONTRAENTREGA");
+        when(sapClient.fetchGuiasDeDespacho(DESDE, null, "", false)).thenReturn(respuestaCon(sinPie, soloPago));
+
+        GuiaSyncService.Resultado resultado = service.sincronizarDesde(DESDE);
+
+        assertEquals(0, resultado.sincronizadas());
+        assertEquals(0, resultado.descartadas());
+        verify(guiaService, never()).sincronizarDesdeSap(any());
+    }
+
+    @Test
+    void unaGuiaAbiertaSinPieSeSigueImportandoComoAntes() {
+        // A las abiertas no se les pide nada nuevo: su dirección puede venir solo en la ficha.
+        ObjectNode abierta = fila(1, 187350L, "CORESA S.A.", "SAN NICOLAS 630");
+        abierta.put("DocumentStatus", "bost_Open");
+        when(sapClient.fetchGuiasDeDespacho(DESDE, null, "", false)).thenReturn(respuestaCon(abierta));
+
+        service.sincronizarDesde(DESDE);
+
+        verify(guiaService).sincronizarDesdeSap(sap(1, 187350L, "CORESA S.A.", "SAN NICOLAS 630", ""));
+    }
+
+    @Test
+    void unaGuiaCerradaQueRetiraElClienteSeCuentaComoRetiro() {
+        // El retiro se mira primero: una factura que el cliente pasa a buscar es de las cerradas
+        // más comunes, y así bodega la sigue viendo en el número de retiros.
+        ObjectNode retiro = fila(1, 243L, "CLIENTE RETIRA", "SAN NICOLAS 630");
+        retiro.put("DocumentStatus", "bost_Close");
+        retiro.put("ClosingRemarks", "RETIRA EN SUCURSAL");
+        when(sapClient.fetchGuiasDeDespacho(DESDE, null, "", false)).thenReturn(respuestaCon(retiro));
+
+        GuiaSyncService.Resultado resultado = service.sincronizarDesde(DESDE);
+
+        assertEquals(1, resultado.retirosEnLocal());
+        verify(guiaService, never()).sincronizarDesdeSap(any());
+    }
+
+    @Test
+    void elDocumentoDeAnulacionNoSeImportaAunqueDigaDespacho() {
+        // Al anular una guía, SAP crea un documento de anulación con los datos de la original. Antes
+        // lo dejaba fuera el filtro de abiertas; ahora se reconoce por su CancelStatus.
+        ObjectNode anulacion = fila(46302, 244L, "CONSTRUCTORA SUR", "FRANCISCO DE CAMARGO 14317, SAN BERNARDO");
+        anulacion.put("DocumentStatus", "bost_Close");
+        anulacion.put("CancelStatus", "csCancellation");
+        anulacion.put("ClosingRemarks", "DESPACHAR A FRANCISCO DE CAMARGO 14317, SAN BERNARDO");
+        ObjectNode vigente = fila(46303, 245L, "CORESA S.A.", "SAN NICOLAS 630");
+        vigente.put("CancelStatus", "csNo");
+        when(sapClient.fetchGuiasDeDespacho(DESDE, null, "", false)).thenReturn(respuestaCon(anulacion, vigente));
+
+        GuiaSyncService.Resultado resultado = service.sincronizarDesde(DESDE);
+
+        assertEquals(1, resultado.sincronizadas());
+        verify(guiaService, never()).sincronizarDesdeSap(argThat(g -> g != null && g.folio() == 244L));
+    }
 }

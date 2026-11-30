@@ -250,6 +250,42 @@ public record FooterDespacho(String direccion, String contacto, String telefono,
         return direccion.chars().anyMatch(Character::isDigit);
     }
 
+    /**
+     * Si el pie dice que la guía se despacha: trae una dirección de entrega ("DESPACHAR A
+     * FRANCISCO DE CAMARGO 14317", "DIRECCIÓN DE DESPACHO: …", "ENTREGAR EN …") o nombra el
+     * despacho en el texto libre ("DESPACHO DESDE SANTIAGO A LOS ÁNGELES") sin negarlo.
+     *
+     * <p>Es lo que separa, entre las guías cerradas en SAP, las que igual hay que despachar:
+     * emitir guía y factura juntas cierra la guía antes de que salga el camión, y casi todas las
+     * demás cerradas son ventas que nadie lleva. Como con el retiro, se busca la raíz
+     * ("despach") y no una frase, porque los pies se escriben a mano y de muchas formas.
+     *
+     * <p>La etiqueta sola no basta: las guías nuevas traen la plantilla ("DESPACHAR A:
+     * Dirección: , Comuna: , …") en todo documento, también en los que nadie lleva. Tampoco
+     * cuenta el despacho negado: "SIN DESPACHO", "NO DESPACHAR", "YA DESPACHADA".
+     */
+    public boolean diceDespacho() {
+        return !direccion.isEmpty()
+                || nombraElDespacho(otros) || nombraElDespacho(contacto) || nombraElDespacho(telefono)
+                || nombraElDespacho(horario) || nombraElDespacho(transportista);
+    }
+
+    private static final Pattern DESPACHO = Pattern.compile("\\bdespach\\w*", FLAGS);
+
+    /** Lo que niega el despacho justo antes de nombrarlo: "SIN", "NO", "NO SE", "YA". */
+    private static final Pattern NEGACION = Pattern.compile("\\b(?:sin|no|ya)(?:\\s+se)?\\s+$", FLAGS);
+
+    /** Si el texto nombra el despacho al menos una vez sin negarlo. */
+    private static boolean nombraElDespacho(String texto) {
+        Matcher m = DESPACHO.matcher(texto);
+        while (m.find()) {
+            if (!NEGACION.matcher(texto.substring(0, m.start())).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static Seccion seccionDe(String etiqueta) {
         for (Etiqueta candidata : ETIQUETAS) {
             if (candidata.compilada().matcher(etiqueta).matches()) {

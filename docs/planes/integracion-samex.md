@@ -67,7 +67,9 @@ entrega y un PDF con la prueba de entrega solo están en su portal web.
   documentado así). Las guías importadas antes del 2026-11-20 siguen en la base como guías
   comunes.
 - **La sincronización la dispara bodega a mano** (`POST /api/guias/sincronizar`) y trae solo
-  `U_EstadoLog eq 'P'` y `bost_Open`. Una guía en T ya no se vuelve a traer.
+  `U_EstadoLog` en `P` o vacío. Una guía en T ya no se vuelve a traer. (Hasta el 2026-11-30
+  exigía además `bost_Open`; ahora entran también las cerradas cuyo pie dice despacho, ver
+  CLAUDE.md.)
 - **Asignar**: `PATCH /api/guias/{id}/repartidor` (`GuiaService.reasignar`). En el frontend el
   selector anota un borrador y "Confirmar asignación" manda los cambios; también hay asignación
   en lote.

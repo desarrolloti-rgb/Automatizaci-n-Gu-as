@@ -259,9 +259,31 @@ estado completo, así que reintentarlo de más es inofensivo.
 `sincronizada` **nace en true**: una guía recién importada no tiene nada que contarle a SAP,
 que ya la creó como `P`. Lo que está en false es, literalmente, lo que SAP todavía no sabe.
 
-**La sincronización desde SAP solo trae `U_EstadoLog eq 'P'` y `DocumentStatus eq 'bost_Open'`**:
-las que ya están en T, E o R salieron de esta app y volver a importarlas arriesga pisar lo
-que el repartidor hizo en terreno.
+**La sincronización desde SAP trae las guías no anuladas con `U_EstadoLog` en `P` o vacío,
+abiertas o cerradas** (cerradas desde el 2026-11-30): las que ya están en T, E o R salieron de
+esta app y volver a importarlas arriesga pisar lo que el repartidor hizo en terreno.
+- **Una guía cerrada entra solo si el pie dice despacho** (`FooterDespacho.diceDespacho`: una
+  dirección de entrega, o la raíz "despach" sin negar). "Guía y factura" cierra la guía en SAP
+  al facturarla, antes de que salga el camión, y mientras se exigió `bost_Open` esas guías no
+  llegaban nunca al portal. Las demás cerradas son ventas que nadie lleva: van solo al log,
+  con su folio. A las abiertas no se les pide nada nuevo, porque su dirección puede venir solo
+  en la ficha. **La etiqueta sola no basta**: la plantilla vacía ("DESPACHAR A: Dirección: , …")
+  viene en todo documento, y "SIN DESPACHO" o "YA DESPACHADA" tampoco cuentan.
+- **"Cerrada" no siempre es "facturada"**: una devolución o un cierre a mano también la cierran,
+  y con un pie de despacho entraría. Sin medir todavía; si pasa, exigir una factura como destino
+  (el informe del Panel cruza las líneas de `Invoices`). Y sincronizar un rango largo hacia atrás
+  trae como pendientes las cerradas que se despacharon fuera del portal: la app no tiene cómo
+  borrarlas.
+- **Las anuladas no entran**: `Cancelled eq 'tNO'` en la consulta, el mismo filtro del informe
+  del Panel de Facturadores, y en el código se salta el documento de anulación que SAP crea al
+  anular (`CancelStatus` distinto de `csNo`).
+- **Service Layer entrega 20 por página**: la consulta pide 100 (`Prefer: odata.maxpagesize`)
+  y recorre todas. Antes leía solo la primera, y en un día con más guías pendientes el resto no
+  llegaba. Cada página sigue desde el último `DocEntry` (`DocEntry gt …`) y no con `$skip`:
+  si mientras se pagina una guía ya leída pasa a T, el conjunto se achica y `$skip` se saltaría
+  una.
+- Escribir el estado en una guía cerrada funciona: SAP aceptó `U_EstadoLog = E` en una
+  facturada (T-03 del plan de Samex, en TEST).
 
 **Correo de despacho** (`correo/CorreoDespachoService`, desde el 2026-11-19): al entregar, el
 cliente recibe "Despacho entregado · Guía N° …" con folio, fecha y hora (de Chile),
