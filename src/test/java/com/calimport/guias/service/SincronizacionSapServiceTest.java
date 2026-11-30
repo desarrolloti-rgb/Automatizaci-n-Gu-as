@@ -255,7 +255,7 @@ class SincronizacionSapServiceTest {
         assertNull(guia.getFechaFotoEnSap());
     }
 
-    // --- fecha y hora de la entrega (U_Dateguia, U_Horaguia) ---
+    // --- fecha y hora de la entrega (U_DateGuia, U_HoraGuia) ---
 
     @Test
     void conLosUdfDeFechaLaEntregaViajaConFechaYHora() {

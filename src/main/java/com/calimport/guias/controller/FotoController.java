@@ -59,6 +59,27 @@ public class FotoController {
     }
 
     /**
+     * Bodega da por entregada una guía de un transportista externo sin lector (STARKEN, uno
+     * escrito a mano…), con el comprobante opcional del transportista: una foto o un PDF. Se
+     * valida la guía antes de guardar el archivo.
+     */
+    @PostMapping(value = "/api/guias/{id}/entrega-externa", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasRole('JEFE_BODEGA')")
+    public Guia entregarPorBodega(@PathVariable Long id,
+                                  @RequestParam(value = "archivo", required = false) MultipartFile archivo) {
+        guiaService.validarEntregaPorBodega(id);
+        if (archivo == null || archivo.isEmpty()) {
+            return guiaService.entregarPorBodega(id, null, null);
+        }
+        try {
+            FotoGuardada comprobante = almacenamiento.guardarComprobante(id, archivo.getBytes());
+            return guiaService.entregarPorBodega(id, comprobante.urlFoto(), comprobante.hashFoto());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
      * Requiere token: son fotos de documentos firmados por clientes. Las ven los dos roles
      * (bodega revisa la evidencia, el repartidor la suya); el nombre lleva un UUID, así que
      * no se puede adivinar la foto de una guía ajena.

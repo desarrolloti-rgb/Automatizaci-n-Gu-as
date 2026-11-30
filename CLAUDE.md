@@ -210,15 +210,16 @@ El estado vive en SAP en cuatro UDF de `DeliveryNotes`, y la app los mantiene al
 | `U_Despachador` | Nombre de quien la lleva. Se limpia al volver a `P` |
 | `U_UrlFoto` | La evidencia de la entrega, absoluta (`guias.url-publica` + la ruta) |
 | `U_MotivoRech` | Por qué la rechazaron. Se limpia al volver a `P` |
-| `U_Dateguia` · `U_Horaguia` | Fecha y hora de la entrega (`fecha_entrega`, hora de Chile, al minuto). Solo en `E`; null en los demás. Detrás de su propio switch (ver abajo) |
+| `U_DateGuia` · `U_HoraGuia` | Fecha y hora de la entrega (`fecha_entrega`, hora de Chile, al minuto). Solo en `E`; null en los demás. Detrás de su propio switch (ver abajo) |
 
-**`U_Dateguia` y `U_Horaguia` existen en TEST y no en PRODUCTIVO** (comprobado el
-05-11-2026 contra el Service Layer: en PRODUCTIVO responde `Property 'U_Dateguia' of
-'Document' is invalid`). Por eso no van con `GUIAS_SAP_UDF_ESTADO` sino con
-`GUIAS_SAP_UDF_FECHA_ENTREGA` (default `false`): nombrar un UDF que no existe hace que SAP
-rechace **el PATCH entero** con 400, y con ellos adentro dejarían de llegar también el
-estado y la foto de todas las guías. Prueba lo tiene en `true`; producción se activa recién
-cuando estén creados allá. Son la hora en que el repartidor cerró la guía, no la de
+**`U_DateGuia` y `U_HoraGuia` existen en TEST y, desde el 27-11-2026, en PRODUCTIVO** (el
+05-11-2026 PRODUCTIVO respondía `Property 'U_Dateguia' of 'Document' is invalid`). Van con
+`GUIAS_SAP_UDF_FECHA_ENTREGA` (default `false`) y no con `GUIAS_SAP_UDF_ESTADO`: nombrar un
+UDF que no existe hace que SAP rechace **el PATCH entero** con 400, y con ellos adentro
+dejarían de llegar también el estado y la foto de todas las guías. Prueba y producción lo
+tienen en `true` (producción desde el 27-11-2026). **El nombre va con esas mayúsculas**: con
+`U_Dateguia` Service Layer responde 204 sin error y deja el campo vacío (pasó en PRODUCTIVO el
+27-11-2026; `EstadoLogisticoTest` fija los nombres). Son la hora en que el repartidor cerró la guía, no la de
 `fecha_foto_en_sap`. La fecha va como `yyyy-MM-dd` y la hora como `HH:mm:00`, el mismo
 formato en que Service Layer la devuelve (un UDF de hora no guarda segundos); los dos se
 calculan en `America/Santiago` porque la VM corre en UTC.
@@ -323,7 +324,19 @@ recorrido sin poder tocarla. El orden de esa ruta salta un número; no se reopti
     con `U_Despachador = SAMEX`.
 
   Desmarcarla, o asignarle un repartidor (`reasignar`), la vuelve a "por retirar" (`P`). La
-  lista de los que se pueden elegir sale de `GUIAS_TRANSPORTISTAS`. Una guía con transportista
+  lista del selector sale de `GUIAS_TRANSPORTISTAS`; sin definir, la lista "Empresa de
+  transporte" del formulario Datos de entrega de SAP (SAMEX, STARKEN, Chilexpress, Estafeta
+  Express, PDQ, desde el 2026-11-26). **Además acepta cualquier otro nombre** ("Otro" en la app):
+  va tal cual a `U_Despachador` y no se agrega a la lista, con hasta 25 caracteres (lo que mide
+  el campo; uno más largo es 400, porque Service Layer lo dejaría vacío sin avisar). Uno escrito
+  como uno de la lista queda como el de la lista ("samex" → "SAMEX"). Solo SAMEX tiene lector;
+  **los demás los cierra bodega** con `POST /api/guias/{id}/entrega-externa` (multipart, solo
+  `JEFE_BODEGA`, `FotoController`): `archivo` opcional, foto o PDF según el contenido
+  (`AlmacenamientoFotos.guardarComprobante`). `GuiaService.entregarPorBodega` la deja ENTREGADA
+  con la hora de ahora, sin correo al cliente, y a SAP como E. Una de SAMEX, una sin
+  transportista o una resuelta es 409 (`validarEntregaPorBodega`, que corre antes de guardar el
+  archivo). Una guía creada en SAP con un `U_Despachador` de la
+  lista llega marcada; con uno fuera de ella, no. Una guía con transportista
   no entra en `POST /api/rutas`. El pie solo deja una pista, `transportista_footer`, que se
   refresca en cada sincronización.
 - **El estado lo trae un lector del portal** (`../samex`, un Cloud Run Job: Samex no tiene API).
@@ -424,6 +437,21 @@ gratis, lo que se paga son las APIs.
   es un dígito de más). `planificar` no toca el odómetro: regenerar la ruta con el repartidor
   en la calle conserva lo anotado. Ojo al comparar: el optimizador gratuito estima los km en
   línea recta × 1,35, no por calle.
+- **El historial de rutas no se reescribe** (V15, desde el 2026-11-27; plan en
+  `docs/planes/historial-de-rutas.md`). Una guía puede estar en varias rutas: la de ayer, donde
+  no se entregó, y la de hoy. `borrarParadasPrevias` y `quitarGuiaDeRutas` solo borran paradas
+  **sin resolver** y de **hoy en adelante** (hoy en `rutas.zona-horaria`); antes borraban de
+  todas, y una guía que volvía a salir desaparecía del recorrido del día anterior. Cada parada
+  guarda su `resultado` (ENTREGADA o RECHAZADA) y `resuelta_en`: los escribe
+  `RutaRepository.resolverParada` al entregar o rechazar, en la parada más reciente sin resolver,
+  así una guía rechazada ayer y entregada hoy dice lo suyo en cada ruta. Una rechazada que se
+  reabre sigue en su ruta, como rechazada.
+- **El estado de una ruta se calcula, no se guarda** (`EstadoRuta.de`): `PLANIFICADA` (sin
+  odómetro de salida ni paradas resueltas), `EN_CURSO`, `COMPLETADA` (todas resueltas y, si
+  vuelve a bodega, el odómetro de término anotado) y `CON_PENDIENTES` (día pasado sin completar).
+  Va en `RutaResponse.estado` y en el historial (`GET /api/rutas/historial`, solo jefe, máximo
+  93 días), que cuenta las paradas por resultado con una consulta agrupada y trae los km
+  recorridos (término − salida del odómetro).
 
 Cada paso es una interfaz con dos implementaciones, elegidas con `@ConditionalOnProperty`.
 **Por defecto van las gratuitas**, porque la empresa no quiere pagar por ahora:
@@ -485,7 +513,7 @@ y repartidor) · `POST /api/guias` · `PATCH /api/guias/{id}/repartidor` ·
 `POST /api/guias/{id}/rechazo` · `PATCH /api/guias/{id}/sincronizada` ·
 `PATCH /api/guias/{id}/horario` · `PATCH /api/guias/{id}/direccion` (bodega corrige la
 dirección leyendo el pie) · `PATCH /api/guias/{id}/reapertura` (R → P, bodega) ·
-`POST /api/rutas` · `GET /api/rutas?repartidorId=&fecha=` · `GET /api/rutas/mia?fecha=` ·
+`POST /api/rutas` · `GET /api/rutas?repartidorId=&fecha=` · `GET /api/rutas/historial?desde=&hasta=&repartidorId=` · `GET /api/rutas/mia?fecha=` ·
 `PATCH /api/rutas/mia/odometro` (el repartidor anota el kilometraje en su ruta de hoy) ·
 `PATCH /api/guias/{id}/transportista` (bodega marca "Despacho externo: SAMEX") ·
 `PATCH /api/guias/{id}/envio-externo` · `GET /api/envios-externos` · `GET /api/transportistas` ·
@@ -543,7 +571,7 @@ sesión y el que se va deja de aparecer en el selector. Reglas de cuidado:
 | `POST /api/guias/sincronizar`, `POST /api/guias` | sí | 403 |
 | `PATCH /api/guias/{id}/repartidor`, `PATCH .../horario`, `PATCH .../direccion` | sí | 403 |
 | `PATCH .../transportista`, `PATCH .../envio-externo`, `GET /api/envios-externos`, `GET /api/transportistas` | sí | 403 |
-| `POST /api/rutas`, `GET /api/rutas?repartidorId=` | sí | 403 (usa `/mia`) |
+| `POST /api/rutas`, `GET /api/rutas?repartidorId=`, `GET /api/rutas/historial` | sí | 403 (usa `/mia`) |
 | `GET /api/repartidores`, `GET /api/sap/**` | sí | 403 |
 | `GET /api/guias` | todas, con cualquier filtro | sólo las suyas; `?repartidorId=` ajeno → 403 |
 | `GET /api/guias/{id}` | sí | sólo si es suya, si no 403 |

@@ -15,6 +15,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 
+import com.calimport.guias.config.RutasConfig;
 import com.calimport.guias.correo.CorreoDespachoService;
 import com.calimport.guias.model.EstadoGuia;
 import com.calimport.guias.model.Guia;
@@ -35,6 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -68,7 +70,7 @@ class GuiaServiceTest {
     @BeforeEach
     void setUp() {
         service = new GuiaService(guiaRepository, sincronizacionSap, rutaRepository, correoDespacho,
-                List.of("SAMEX"));
+                List.of("SAMEX"), new RutasConfig());
     }
 
     /** Guía tal como queda recién creada: PENDIENTE, sin repartidor ni evidencia. */
@@ -643,7 +645,7 @@ class GuiaServiceTest {
 
         assertNull(resultado.getRepartidorId());
         assertEquals(EstadoGuia.PENDIENTE, resultado.getEstado());
-        verify(rutaRepository).quitarGuiaDeRutas(1L);
+        verify(rutaRepository).quitarGuiaDeRutas(eq(1L), any());
         // No estaba retirada: en SAP sigue en P, no hay nada que mandar.
         verify(sincronizacionSap, never()).empujar(any());
     }
@@ -660,7 +662,7 @@ class GuiaServiceTest {
 
         assertEquals(99, resultado.getRepartidorId());
         assertFalse(resultado.isRecibidaPorRepartidor());
-        verify(rutaRepository).quitarGuiaDeRutas(1L);
+        verify(rutaRepository).quitarGuiaDeRutas(eq(1L), any());
         verify(sincronizacionSap).empujar(resultado);
     }
 
@@ -671,7 +673,7 @@ class GuiaServiceTest {
 
         service.reasignar(1L, guia.getRepartidorId());
 
-        verify(rutaRepository, never()).quitarGuiaDeRutas(any());
+        verify(rutaRepository, never()).quitarGuiaDeRutas(any(), any());
         verify(guiaRepository, never()).save(any());
     }
 
@@ -685,7 +687,7 @@ class GuiaServiceTest {
 
         // Una rechazada se reabre primero (reapertura); acá no se toca.
         assertEquals(HttpStatus.CONFLICT, e.getStatus());
-        verify(rutaRepository, never()).quitarGuiaDeRutas(any());
+        verify(rutaRepository, never()).quitarGuiaDeRutas(any(), any());
     }
 
     // --- transportista externo: bodega elige "Despacho externo: SAMEX" ---
@@ -719,7 +721,7 @@ class GuiaServiceTest {
         assertFalse(resultado.getFechaRecepcionRepartidor().isBefore(antes));
         assertEquals(EstadoGuia.PENDIENTE, resultado.getEstado());
         // Si quedara en la ruta, el repartidor anterior la seguiría viendo en su recorrido.
-        verify(rutaRepository).quitarGuiaDeRutas(1L);
+        verify(rutaRepository).quitarGuiaDeRutas(eq(1L), any());
         // En SAP pasa a T con SAMEX como despachador: queda pendiente de llegar allá, y si SAP
         // no contesta, el reintento de siempre la vuelve a mandar.
         assertFalse(resultado.isSincronizada());
@@ -734,24 +736,100 @@ class GuiaServiceTest {
         assertEquals("SAMEX", service.definirTransportista(1L, " samex ").getTransportista());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"CHILEXPRESS", "Calimport"})
-    void unTransportistaFueraDeLaListaEsBadRequest(String otro) {
-        ApiException e = assertThrows(ApiException.class, () -> service.definirTransportista(1L, otro));
+    @Test
+    void otroEscritoAManoVaTalCualSinEspaciosDeMasYQuedaRecibido() {
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaConRepartidor()));
+        devuelveLoQueGuarda();
+
+        // "Otro" en el selector: un transportista que no está en la lista de SAP.
+        Guia resultado = service.definirTransportista(1L, "  Transportes   Pérez ");
+
+        assertEquals("Transportes Pérez", resultado.getTransportista());
+        assertNull(resultado.getRepartidorId());
+        assertTrue(resultado.isRecibidaPorRepartidor());
+        verify(rutaRepository).quitarGuiaDeRutas(eq(1L), any());
+        verify(sincronizacionSap).empujar(resultado);
+        // No se agrega a la lista del selector.
+        assertEquals(List.of("SAMEX"), service.transportistas());
+    }
+
+    @Test
+    void bodegaCierraUnaDeUnTransportistaSinLectorSinCorreoYAvisaASap() {
+        Guia deStarken = guiaPendiente();
+        deStarken.setTransportista("STARKEN");
+        deStarken.setRecibidaPorRepartidor(true);
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(deStarken));
+        devuelveLoQueGuarda();
+        Instant antes = Instant.now();
+
+        Guia resultado = service.entregarPorBodega(1L, "/api/fotos/guia-1-x.pdf", "abc");
+
+        assertEquals(EstadoGuia.ENTREGADA, resultado.getEstado());
+        assertFalse(resultado.getFechaEntrega().isBefore(antes));
+        assertEquals("/api/fotos/guia-1-x.pdf", resultado.getUrlFoto());
+        assertEquals("STARKEN", resultado.getTransportista());
+        // Como las de Samex: el cliente no recibe el correo de despacho.
+        verify(correoDespacho, never()).programar(any());
+        verify(sincronizacionSap).empujar(resultado);
+    }
+
+    @Test
+    void bodegaLaPuedeCerrarSinComprobante() {
+        Guia aMano = guiaPendiente();
+        aMano.setTransportista("Transportes Pérez");
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(aMano));
+        devuelveLoQueGuarda();
+
+        Guia resultado = service.entregarPorBodega(1L, null, null);
+
+        assertEquals(EstadoGuia.ENTREGADA, resultado.getEstado());
+        assertNull(resultado.getUrlFoto());
+    }
+
+    @Test
+    void bodegaNoCierraUnaDeSamexNiUnaDeRepartidorNiUnaResuelta() {
+        Guia samex = guiaDeSamex();
+        Guia resuelta = guiaPendiente();
+        resuelta.setTransportista("STARKEN");
+        resuelta.setEstado(EstadoGuia.ENTREGADA);
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(samex));
+        when(guiaRepository.findById(2L)).thenReturn(Optional.of(guiaConRepartidor()));
+        when(guiaRepository.findById(3L)).thenReturn(Optional.of(resuelta));
+
+        for (long id : new long[] {1L, 2L, 3L}) {
+            ApiException e = assertThrows(ApiException.class, () -> service.entregarPorBodega(id, null, null));
+            assertEquals(HttpStatus.CONFLICT, e.getStatus());
+        }
+        verify(guiaRepository, never()).save(any());
+    }
+
+    @Test
+    void otroQueNoCabeEnUDespachadorEsBadRequestAntesDeTocarLaBd() {
+        String largo = "Transportes Interregionales del Sur"; // 35: U_Despachador mide 25
+
+        ApiException e = assertThrows(ApiException.class, () -> service.definirTransportista(1L, largo));
 
         assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
-        // Se valida antes de tocar la BD.
         verify(guiaRepository, never()).findById(any());
     }
 
     @Test
-    void sinTransportistasConfiguradosNoSePuedeMarcarNinguna() {
+    void otroDeExactamente25CaracteresSiSePuede() {
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaPendiente()));
+        devuelveLoQueGuarda();
+        String justo = "A".repeat(25);
+
+        assertEquals(justo, service.definirTransportista(1L, justo).getTransportista());
+    }
+
+    @Test
+    void sinListaConfiguradaIgualSePuedeEscribirUnoAMano() {
         GuiaService sinLista = new GuiaService(guiaRepository, sincronizacionSap, rutaRepository,
-                correoDespacho, List.of());
+                correoDespacho, List.of(), new RutasConfig());
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaPendiente()));
+        devuelveLoQueGuarda();
 
-        ApiException e = assertThrows(ApiException.class, () -> sinLista.definirTransportista(1L, "SAMEX"));
-
-        assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+        assertEquals("STARKEN", sinLista.definirTransportista(1L, "STARKEN").getTransportista());
     }
 
     @Test
@@ -764,7 +842,7 @@ class GuiaServiceTest {
 
         assertEquals(HttpStatus.CONFLICT, e.getStatus());
         verify(guiaRepository, never()).save(any());
-        verify(rutaRepository, never()).quitarGuiaDeRutas(any());
+        verify(rutaRepository, never()).quitarGuiaDeRutas(any(), any());
     }
 
     @Test
@@ -774,7 +852,7 @@ class GuiaServiceTest {
         service.definirTransportista(1L, "SAMEX");
 
         verify(guiaRepository, never()).save(any());
-        verify(rutaRepository, never()).quitarGuiaDeRutas(any());
+        verify(rutaRepository, never()).quitarGuiaDeRutas(any(), any());
         verify(sincronizacionSap, never()).empujar(any());
     }
 
@@ -933,6 +1011,51 @@ class GuiaServiceTest {
     }
 
     @Test
+    void conLaListaDeSapTambienMarcaLosOtrosTransportistasDeLaLista() {
+        GuiaService conLista = new GuiaService(guiaRepository, sincronizacionSap, rutaRepository, correoDespacho,
+                List.of(GuiaService.TRANSPORTISTAS_POR_DEFECTO.split(",")), new RutasConfig());
+        when(guiaRepository.findByDocEntry(DOC_ENTRY)).thenReturn(Optional.empty());
+        devuelveLoQueGuarda();
+
+        Guia guia = conLista.sincronizarDesdeSap(deSapConDespachador("starken"));
+
+        assertEquals("STARKEN", guia.getTransportista());
+        assertTrue(guia.isRecibidaPorRepartidor());
+        verify(sincronizacionSap).empujar(guia);
+    }
+
+    @Test
+    void unNombreEscritoAManoEnSapNoMarcaNada() {
+        GuiaService conLista = new GuiaService(guiaRepository, sincronizacionSap, rutaRepository, correoDespacho,
+                List.of(GuiaService.TRANSPORTISTAS_POR_DEFECTO.split(",")), new RutasConfig());
+        when(guiaRepository.findByDocEntry(DOC_ENTRY)).thenReturn(Optional.empty());
+        devuelveLoQueGuarda();
+
+        // "Otro" se puede elegir en la app, pero desde SAP no se distingue del nombre de una persona.
+        assertNull(conLista.sincronizarDesdeSap(deSapConDespachador("Transportes Pérez")).getTransportista());
+    }
+
+    @Test
+    void laListaPorDefectoEsLaMismaEnLaPropiedadYEnElCodigo() throws Exception {
+        java.util.Properties props = new java.util.Properties();
+        // Por ruta y no por classpath: el application.properties de los tests tapa al de main.
+        try (var in = java.nio.file.Files.newInputStream(java.nio.file.Path.of("src/main/resources/application.properties"))) {
+            props.load(in);
+        }
+        assertEquals("${GUIAS_TRANSPORTISTAS:" + GuiaService.TRANSPORTISTAS_POR_DEFECTO + "}",
+                props.getProperty("guias.transportistas"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Trans\u0000portes", "Trans\tportes\u0007"})
+    void unNombreConCaracteresDeControlEsBadRequest(String nombre) {
+        ApiException e = assertThrows(ApiException.class, () -> service.definirTransportista(1L, nombre));
+
+        assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+        verify(guiaRepository, never()).findById(any());
+    }
+
+    @Test
     void unDespachadorQueNoEsUnTransportistaNoMarcaNada() {
         when(guiaRepository.findByDocEntry(DOC_ENTRY)).thenReturn(Optional.empty());
         devuelveLoQueGuarda();
@@ -1047,6 +1170,38 @@ class GuiaServiceTest {
         assertFalse(resultado.getFechaEntrega().isAfter(despues));
         // La entrega no se marca sincronizada sola: eso lo hace el push a SAP.
         assertFalse(resultado.isSincronizada());
+    }
+
+    @Test
+    void entregarAnotaElResultadoEnLaParadaDeSuRuta() {
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaConRepartidor()));
+        devuelveLoQueGuarda();
+
+        Guia resultado = service.entregar(1L, 7, "https://fotos/guia-1.jpg", "abc123hash");
+
+        verify(rutaRepository).resolverParada(1L, EstadoGuia.ENTREGADA, resultado.getFechaEntrega());
+    }
+
+    @Test
+    void rechazarAnotaElResultadoEnLaParadaDeSuRuta() {
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaConRepartidor()));
+        devuelveLoQueGuarda();
+
+        Guia resultado = service.rechazar(1L, 7, "El cliente no tenía espacio en bodega");
+
+        verify(rutaRepository).resolverParada(1L, EstadoGuia.RECHAZADA, resultado.getFechaEntrega());
+    }
+
+    @Test
+    void unaEntregaQueNoProcedeNoTocaLaParada() {
+        // Si la entrega no procede (guía ya resuelta), la parada no se marca.
+        Guia entregada = guiaConRepartidor();
+        entregada.setEstado(EstadoGuia.ENTREGADA);
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(entregada));
+
+        assertThrows(ApiException.class, () -> service.entregar(1L, 7, "https://fotos/guia-1.jpg", "abc123hash"));
+
+        verify(rutaRepository, never()).resolverParada(any(), any(), any());
     }
 
     @Test
@@ -1243,7 +1398,7 @@ class GuiaServiceTest {
         assertNull(resultado.getFechaRecepcionRepartidor());
         verify(sincronizacionSap).empujar(resultado);
         // Tampoco puede seguir en la ruta de quien la rechazó.
-        verify(rutaRepository).quitarGuiaDeRutas(1L);
+        verify(rutaRepository).quitarGuiaDeRutas(eq(1L), any());
     }
 
     @Test

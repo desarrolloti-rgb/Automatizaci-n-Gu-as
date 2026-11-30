@@ -1,15 +1,18 @@
 package com.calimport.guias.service;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.calimport.guias.config.RutasConfig;
 import com.calimport.guias.correo.CorreoDespachoService;
 import com.calimport.guias.model.EstadoGuia;
 import com.calimport.guias.model.Guia;
@@ -17,6 +20,7 @@ import com.calimport.guias.model.OrigenDireccion;
 import com.calimport.guias.model.OrigenHorario;
 import com.calimport.guias.repository.GuiaRepository;
 import com.calimport.guias.repository.RutaRepository;
+import com.calimport.guias.sap.EstadoLogistico;
 import com.calimport.guias.sap.FooterDespacho;
 import com.calimport.guias.sap.GuiaSap;
 import com.calimport.guias.security.UsuarioActual;
@@ -25,24 +29,38 @@ import com.calimport.guias.utils.ApiException;
 @Service
 public class GuiaService {
 
+    /** Los de la lista "Empresa de transporte" de SAP (Datos de entrega), escritos como ahí. */
+    static final String TRANSPORTISTAS_POR_DEFECTO = "SAMEX,STARKEN,Chilexpress,Estafeta Express,PDQ";
+
     private GuiaRepository guiaRepository;
     private final SincronizacionSapService sincronizacionSap;
     private final RutaRepository rutaRepository;
     private final CorreoDespachoService correoDespacho;
     private final List<String> transportistas;
+    private final RutasConfig rutas;
 
     /**
-     * @param transportistas los transportistas externos que bodega puede elegir
-     *     ({@code guias.transportistas}, "SAMEX"). Vacío = no se puede marcar ninguna guía.
+     * @param transportistas los transportistas externos del selector de bodega
+     *     ({@code guias.transportistas}): los de la lista "Empresa de transporte" de SAP. Fuera de
+     *     ellos bodega puede escribir otro a mano ("Otro"), que no se agrega a la lista.
+     * @param rutas de ahí sale qué día es hoy: sacar una guía de las rutas no toca las de días
+     *     anteriores, que son el historial
      */
     public GuiaService(GuiaRepository guiaRepository, SincronizacionSapService sincronizacionSap,
                        RutaRepository rutaRepository, CorreoDespachoService correoDespacho,
-                       @Value("${guias.transportistas:SAMEX}") List<String> transportistas) {
+                       @Value("${guias.transportistas:" + TRANSPORTISTAS_POR_DEFECTO + "}") List<String> transportistas,
+                       RutasConfig rutas) {
         this.guiaRepository = guiaRepository;
         this.sincronizacionSap = sincronizacionSap;
         this.rutaRepository = rutaRepository;
         this.correoDespacho = correoDespacho;
         this.transportistas = transportistas.stream().map(String::trim).filter(t -> !t.isEmpty()).toList();
+        this.rutas = rutas;
+    }
+
+    /** Hoy en la zona de las rutas: la VM corre en UTC y de noche ya sería mañana. */
+    private LocalDate hoy() {
+        return LocalDate.now(rutas.zona());
     }
 
     /**
@@ -201,7 +219,7 @@ public class GuiaService {
         return texto == null || texto.length() <= largo ? texto : texto.substring(0, largo);
     }
 
-    /** Los transportistas externos que bodega puede elegir, para el selector de la tabla. */
+    /** Los transportistas externos del selector de la tabla. "Otro" no está: es texto libre. */
     public List<String> transportistas() {
         return transportistas;
     }
@@ -376,7 +394,7 @@ public class GuiaService {
         }
         // Antes de tocar la guía: el delete limpia el contexto de persistencia, y lo que se
         // cambie después se guarda igual (save hace merge).
-        rutaRepository.quitarGuiaDeRutas(id);
+        rutaRepository.quitarGuiaDeRutas(id, hoy());
         if (guia.getTransportista() != null) {
             // Deja de ir por el transportista externo: es el mismo selector, elegir un
             // repartidor (o ninguno) le quita la marca. La había recibido el transportista, no
@@ -393,7 +411,8 @@ public class GuiaService {
 
     /**
      * Bodega elige que la guía la lleve un transportista externo ("Despacho externo: SAMEX"), o
-     * se lo quita con {@code null}. Es la otra opción del selector del repartidor, así que
+     * se lo quita con {@code null}. Puede ser uno de la lista o uno escrito a mano ("Otro"), que
+     * va tal cual a {@code U_Despachador} y no se agrega a la lista. Es la otra opción del selector del repartidor, así que
      * marcarla le quita el repartidor y la saca de su ruta; asignarle un repartidor
      * ({@link #reasignar}) le quita el transportista.
      *
@@ -409,7 +428,7 @@ public class GuiaService {
         if (Objects.equals(guia.getTransportista(), elegido)) {
             return guia;
         }
-        rutaRepository.quitarGuiaDeRutas(id);
+        rutaRepository.quitarGuiaDeRutas(id, hoy());
         guia.setTransportista(elegido);
         guia.setRepartidorId(null);
         guia.setRecibidaPorRepartidor(elegido != null);
@@ -428,19 +447,29 @@ public class GuiaService {
         return transportistas.stream().filter(t -> t.equalsIgnoreCase(despachador.strip())).findFirst().orElse(null);
     }
 
-    /** El nombre tal como está en la lista ("samex " → "SAMEX"); null si no viene ninguno. */
+    /**
+     * El transportista como se guarda y como va a {@code U_Despachador}: el de la lista escrito
+     * como ahí ("samex " → "SAMEX"), o el escrito a mano sin espacios de más. Null si no viene
+     * ninguno. El escrito a mano no puede pasar del largo del campo en SAP: Service Layer no
+     * avisa cuando un valor no cabe, deja el campo vacío.
+     */
     private String transportistaPermitido(String pedido) {
         if (pedido == null || pedido.isBlank()) {
             return null;
         }
-        String limpio = pedido.trim();
-        return transportistas.stream()
-                .filter(t -> t.equalsIgnoreCase(limpio))
-                .findFirst()
-                .orElseThrow(() -> new ApiException(HttpStatus.BAD_REQUEST, transportistas.isEmpty()
-                        ? "No hay transportistas externos configurados (GUIAS_TRANSPORTISTAS)"
-                        : "Transportista desconocido: " + limpio + ". Se puede elegir: "
-                                + String.join(", ", transportistas)));
+        String limpio = pedido.strip().replaceAll("\\s+", " ");
+        Optional<String> deLaLista = transportistas.stream().filter(t -> t.equalsIgnoreCase(limpio)).findFirst();
+        if (deLaLista.isPresent()) {
+            return deLaLista.get();
+        }
+        if (limpio.chars().anyMatch(Character::isISOControl)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "El nombre del transportista tiene caracteres no válidos");
+        }
+        if (limpio.length() > EstadoLogistico.LARGO_DESPACHADOR) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "El nombre del transportista no puede pasar de "
+                    + EstadoLogistico.LARGO_DESPACHADOR + " caracteres, que es lo que cabe en SAP");
+        }
+        return limpio;
     }
 
     private Guia obtenerPendiente(Long id) {
@@ -509,6 +538,7 @@ public class GuiaService {
         guia.setUrlFoto(urlFoto);
         guia.setHashFoto(hashFoto);
         correoDespacho.programar(guia);
+        rutaRepository.resolverParada(id, EstadoGuia.ENTREGADA, guia.getFechaEntrega());
         return guardarYReflejar(guia);
     }
 
@@ -540,6 +570,50 @@ public class GuiaService {
         return guardarYReflejar(guia);
     }
 
+    /** El transportista cuyas guías cierra su lector ({@code samex-sync}) y no bodega. */
+    static final String TRANSPORTISTA_CON_LECTOR = "SAMEX";
+
+    /**
+     * La guía que bodega puede dar por entregada: pendiente y de un transportista externo sin
+     * lector (STARKEN, Chilexpress, uno escrito a mano…). Se pregunta antes de guardar el
+     * comprobante, para no dejar archivos de una guía que no se puede cerrar.
+     */
+    @Transactional(readOnly = true)
+    public Guia validarEntregaPorBodega(Long id) {
+        Guia guia = obtenerPorId(id);
+        validarQuePuedaResolverse(guia);
+        if (guia.getTransportista() == null) {
+            throw new ApiException(HttpStatus.CONFLICT, "La guía folio " + guia.getFolio()
+                    + " no va por un transportista externo: la entrega su repartidor");
+        }
+        if (TRANSPORTISTA_CON_LECTOR.equals(guia.getTransportista())) {
+            throw new ApiException(HttpStatus.CONFLICT, "La guía folio " + guia.getFolio()
+                    + " la cierra el lector de " + TRANSPORTISTA_CON_LECTOR + " con su prueba de entrega");
+        }
+        return guia;
+    }
+
+    /**
+     * Bodega da por entregada una guía de un transportista externo sin lector, cuando el
+     * transportista le confirma la entrega. Es la única forma de cerrarlas: el repartidor no las
+     * ve y la sincronización solo trae guías abiertas.
+     *
+     * <p>Como la de Samex: la hora es la de ahora (cuando bodega lo anota), el cliente no recibe
+     * el correo de despacho y a SAP va como E con el transportista. El comprobante (foto o PDF del
+     * transportista) es opcional; sin él, {@code U_UrlFoto} queda vacío.
+     *
+     * @param urlEvidencia el comprobante ya guardado, o null si no hay
+     */
+    @Transactional
+    public Guia entregarPorBodega(Long id, String urlEvidencia, String hashEvidencia) {
+        Guia guia = validarEntregaPorBodega(id);
+        guia.setEstado(EstadoGuia.ENTREGADA);
+        guia.setFechaEntrega(Instant.now());
+        guia.setUrlFoto(urlEvidencia);
+        guia.setHashFoto(hashEvidencia);
+        return guardarYReflejar(guia);
+    }
+
     /**
      * Cliente rechazó el despacho completo. El motivo es obligatorio y queda guardado: es la
      * evidencia del rechazo, lo que la foto es de la entrega.
@@ -555,6 +629,7 @@ public class GuiaService {
         guia.setEstado(EstadoGuia.RECHAZADA);
         guia.setFechaEntrega(Instant.now());
         guia.setMotivoRechazo(motivoLimpio);
+        rutaRepository.resolverParada(id, EstadoGuia.RECHAZADA, guia.getFechaEntrega());
         return guardarYReflejar(guia);
     }
 
@@ -579,7 +654,7 @@ public class GuiaService {
                     "Solo se puede reabrir una guía RECHAZADA (esta está " + guia.getEstado() + ")");
         }
         // Queda sin dueño: tampoco puede seguir en la ruta de quien la rechazó.
-        rutaRepository.quitarGuiaDeRutas(id);
+        rutaRepository.quitarGuiaDeRutas(id, hoy());
         guia.setEstado(EstadoGuia.PENDIENTE);
         guia.setMotivoRechazo(null);
         guia.setFechaEntrega(null);
