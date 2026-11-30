@@ -54,9 +54,16 @@ public class RepartidorService {
     /**
      * Guarda o actualiza la copia local con lo último que vino de SAP. Se llama en cada
      * login exitoso: es la forma en que la copia local se mantiene al día, sin un job aparte.
+     *
+     * <p>Si el correo lo tiene otra fila, es porque en SAP se lo pasaron a este empleado (pasó
+     * con despachador2@, el 2026-11-27): quien llega acá acaba de probar la clave contra SAP,
+     * que es la fuente de verdad. La fila anterior se libera en vez de devolver un 500.
      */
     @Transactional
     public Repartidor upsertDesdeSap(int employeeId, String nombre, String email, boolean activo, Rol rol) {
+        repartidorRepository.findByEmail(email)
+                .filter(otro -> otro.getEmployeeId() != employeeId)
+                .ifPresent(this::liberarCorreo);
         Repartidor repartidor = repartidorRepository.findById(employeeId).orElseGet(Repartidor::new);
         repartidor.setEmployeeId(employeeId);
         repartidor.setNombre(nombre);
@@ -64,6 +71,23 @@ public class RepartidorService {
         repartidor.setActivo(activo);
         repartidor.setRol(rol);
         return repartidorRepository.save(repartidor);
+    }
+
+    /**
+     * Le quita el correo a un repartidor que ya no lo tiene en SAP y lo deja inactivo. No se
+     * borra, porque sus guías lo siguen nombrando. El reemplazo lleva el id para ser único y
+     * el dominio {@code .invalid} (RFC 2606) para que no sea de nadie; con él no se entra,
+     * porque el login busca en SAP, no acá.
+     *
+     * <p>Va con {@code saveAndFlush}: al hacer flush Hibernate ejecuta los INSERT antes que
+     * los UPDATE, y el alta del empleado nuevo chocaría con el correo todavía sin liberar.
+     */
+    private void liberarCorreo(Repartidor anterior) {
+        log.warn("El correo {} pasa en SAP a otro empleado: el repartidor {} ({}) queda sin él e inactivo.",
+                anterior.getEmail(), anterior.getEmployeeId(), anterior.getNombre());
+        anterior.setEmail("liberado-" + anterior.getEmployeeId() + "@guias.invalid");
+        anterior.setActivo(false);
+        repartidorRepository.saveAndFlush(anterior);
     }
 
     /**
