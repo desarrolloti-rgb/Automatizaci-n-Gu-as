@@ -1,0 +1,683 @@
+# Plan: asociar cada envío de Samex con su guía
+
+Estado: en curso. Aprobado el 2026-12-01; la fase 0 cambió el diseño (ver "Resultado de la fase
+0") y el usuario aprobó el nuevo el mismo día. A-04, A-05 y A-06 hechas.
+Fecha: 2026-11-30 · Responsable: TI Calimport
+Plan padre: `integracion-samex.md`. Este plan cambia su D-06 y su fase 4 (ver "Cómo encaja con lo
+que existe").
+
+Las tareas llevan el prefijo **A-** para no confundirlas con las **T-** del plan padre, que se
+nombran como "Samex T-23".
+
+## Objetivo y criterio de éxito
+
+**El problema.** Hoy un envío de Samex queda asociado a una guía solo si el folio de la GD está
+entre las referencias del envío (`EnviosExternosService.tieneElFolio`). El 2026-11-30, revisando
+los envíos reales, ninguno coincidía con las guías de la app, y por eso ninguna guía Samex se sigue
+ni se cierra.
+
+**Lo que mostró la fase 0** (detalle abajo): **el folio sí está**, en el 97 % de los envíos a
+clientes que salen de Santiago. Lo que falta es la guía: la app no importa esas GD. El 70 % son de
+las series de Antofagasta y Concepción, y casi todas están cerradas (facturadas) antes de que salga
+el camión.
+
+**El objetivo.** Que cada envío de Samex a un cliente quede asociado a su GD:
+- traer la GD a la app aunque sea de otra serie o esté cerrada, porque que Samex tenga el envío
+  prueba que salió;
+- cerrarla con la evidencia de Samex, como ya hace la integración;
+- que lo poco que no se resuelve solo lo vea bodega.
+
+**Criterio de éxito**, medido en la sombra (A-13, 2 semanas):
+- Al menos el 90 % de los envíos a clientes que salen de Santiago quedan asociados solos. En
+  noviembre lo habría logrado el 93 %: 63 de 68.
+- 0 asociaciones erróneas. Bodega revisa una muestra de 10 PDF contra la guía.
+- Cada envío que no se asocia aparece en bodega con su motivo.
+- Sin IA y sin costo nuevo. El lector baja un informe por corrida en vez de hacer una búsqueda por
+  guía.
+
+## Resultado de la fase 0 (2026-12-01)
+
+**A-01: cómo listar los envíos** (detalle en `Guias/samex/docs/portal.md`):
+- El informe **"Reporte envios completo"** (INFORMES > Informes Predefinidos) baja en CSV todos los
+  envíos de un rango de fechas, de las 7 cuentas: 47 columnas. Una semana tarda 21 s y un mes,
+  82 s.
+- Trae el número de envío, la fecha de emisión, el estado, la agencia de origen, la comuna de
+  destino, la fecha y hora de entrega, `REF1` y **los números de documento** (`DOC 1`, `DOC 2`,
+  `DOC 3`, `OTROS DOCUMENTOS`).
+- **No trae** la dirección, el teléfono ni el valor declarado. Las columnas personales
+  (`DESTINATARIO`, `RECIBE`, `RUT_RECEPTOR`) no se guardan.
+
+**A-02: SAP** (CALIMPORT_TEST, solo lectura, `spike/claves_sap_test.py`):
+- **Todas las series de GD comparten una sola numeración de folio tributario** (prefijo 52): 11
+  STGO, 71 ANT, 72 CCP, 73 PMO y 78 AUX. En abril de 2025 iban por el 297.000 y en noviembre de
+  2026, por el 312.000.
+- TEST es copia de abril de 2025. Las guías creadas ahí después tienen folios propios (212, 228,
+  234…), así que **una guía de TEST no puede coincidir nunca con un envío real de Samex**.
+- Cada serie despacha desde su bodega: 11 desde `STGO`, 71 desde `ANT`, 72 desde `CCP-VTA` y 73
+  desde `PMO`.
+- La GD trae `DocTotal`, `VatSum`, `NumAtCard` y `FederalTaxID`. Sus líneas no apuntan a la factura
+  (`TargetAbsEntry` no existe en Service Layer) y su base es la oferta (tipo 23). No hacen falta:
+  la llave es el folio.
+
+**A-03: los envíos de noviembre contra PRODUCTIVO** (solo lectura, `spike/folios_productivo.py`,
+`gd_samex_productivo.py` y `validar_comuna.py`; los datos quedan en `spike/salida/`, fuera de git):
+
+| Envíos de noviembre: 108 | Cuántos | Qué traen |
+|---|---|---|
+| A clientes, que salen de Santiago | 68 | **66 con el folio de su GD** (64 con una GD, 2 con dos); 2 sin un folio que exista |
+| Traslados entre sucursales | 31 | Números 31xxxx que **no son DeliveryNotes** (deben ser transferencias de stock): no son de la app |
+| A clientes, que salen de otra sucursal | 9 | Concepción (6), Puerto Montt (2) y Antofagasta (1) |
+
+| Las 72 GD encontradas | Serie 11 (STGO) | Serie 71 (ANT) | Serie 72 (CCP) |
+|---|---|---|---|
+| GD | 22 | 15 | 35 |
+| Cerradas (facturadas) | 21 | 15 | 34 |
+| El pie nombra SAMEX | 1 | 6 | 31 |
+| `U_EstadoLog` / `U_Despachador` | vacíos | vacíos | vacíos |
+
+- **El folio es una llave real**: la comuna de destino de Samex aparece en la dirección o el pie
+  de la GD en 69 de las 72. Las 3 que no calzan son de la serie 11 y parecen la misma comuna
+  escrita distinto (TILTIL, SAN CLEMENTE, SAN FRANCISCO DE MOSTAZAL).
+- **La GD es de 0 a 4 días antes del envío**: el mismo día, 33; un día antes, 30; tres días antes,
+  8; cuatro días antes, 1.
+- **Junto al folio** suele venir la OC del cliente (de 4 a 8 dígitos) o el folio de su factura
+  (600xxx).
+- **Por qué "ninguno coincide"**:
+  - 50 de las 72 GD son de las series 71 y 72, que la sincronización no trae (filtra la serie 11
+    con `GUIAS_SYNC_FILTRO_EXTRA`, a confirmar en producción).
+  - 70 de las 72 están cerradas, y hasta el 2026-11-30 la sincronización exigía guías abiertas.
+  - Las del pie SAMEX se saltan (`GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS`).
+  - Si además se comparó contra `/gd-prueba/`, sus guías son de TEST y no pueden coincidir.
+- **Un envío puede llevar dos GD** (2 de 68): "un envío es una guía" no siempre se cumple.
+
+**Puerta G-0**: se cumplieron las dos primeras condiciones:
+- La GD verdadera no está en la app en mucho más del 5 % de los casos → primero hay que traerla.
+- Una llave (el folio de la GD) resuelve el 97 % → no hace falta puntaje.
+
+**Lo que se planteó antes de la fase 0** (un asociador con puntaje por monto, teléfono, comuna y
+nombre, y Gemini como desempate) **no se construye**. Queda como opción (A-15), por si el porcentaje
+sin folio crece.
+
+## Alcance
+
+- Incluye:
+  - El lector **baja el informe de Samex** de una ventana de días y manda al backend solo las
+    columnas que no son personales.
+  - El backend **busca en SAP, por folio, la GD** que nombra cada envío, de cualquier serie y
+    aunque esté cerrada. La trae a la app, la marca SAMEX y la asocia al envío, después de
+    comprobar fecha, comuna y origen.
+  - Lo que no se resuelve solo (sin folio, comuna distinta, guía asignada a un repartidor, folio en
+    dos envíos) queda en "Samex: revisar".
+  - **Un envío puede ser de varias guías.**
+  - El estado y la hora de entrega salen del informe; el PDF, como hoy.
+  - Encendido por etapas.
+- No incluye (por ahora):
+  - Traslados entre sucursales: no son GD de clientes; se cuentan y se ignoran.
+  - Envíos que Samex recibió en otra agencia (Concepción, Puerto Montt, Antofagasta): se cuentan y
+    se ignoran. Ver la pregunta 3.
+  - IA, OCR o un asociador con puntaje.
+  - Correo al cliente (Samex T-29).
+
+## Contexto técnico
+
+**Lo que ya existe**, leído del código el 2026-11-30:
+- **`EnviosExternosService`**: `pendientes` → `registrar` → `guardarEvidencia` → cierre (solo en
+  modo `cerrar`).
+  - `aplicar` exige el folio entre las referencias, salvo con `fijado_a_mano`.
+  - `envio_externo` (V13, V14) tiene una fila por guía, y `numero` es **único por transportista**:
+    hoy un envío no puede ser de dos guías.
+- **`GuiaSyncService`** pide `DeliveryNotes` con `GUIAS_SYNC_FILTRO_EXTRA`, `U_EstadoLog` en P o
+  vacío, y desde hoy también las cerradas cuyo pie dice despacho (rama
+  `fix/sync-guias-cerradas`).
+  - Salta las del pie SAMEX con `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS`.
+  - `mapear` arma la `GuiaSap` y `GuiaService.sincronizarDesdeSap` es idempotente por `DocEntry`.
+  - Una guía creada con `U_Despachador = SAMEX` ya llega marcada y recibida, y avisa `T` a SAP.
+- **El lector** (`Guias/samex`) hoy busca cada guía por su folio en el portal (Samex T-12 a T-15).
+  Todavía no se ejecuta en GCP (Samex T-16).
+
+**Comandos**:
+- Backend: `./mvnw test` (ver `CLAUDE.md` por la tilde de la ruta).
+- Lector: `pytest -q` y `ruff check .`.
+- Frontend: `pnpm test`.
+
+## Respuestas a las preguntas del encargo
+
+1. **Qué datos sirven para cruzar.** **El folio de la GD**, que el jefe de bodega escribe en el
+   envío y el informe trae en `DOC 1` o `DOC 2`, comprobado en SAP como `FolioNumber` de una
+   DeliveryNote. Se acompaña de tres controles baratos: la fecha (la GD, de 0 a 7 días antes), la
+   comuna de destino y la agencia de origen.
+   - El cliente, el RUT, la dirección, el teléfono, los bultos y el peso no hacen falta.
+   - La dirección y el teléfono, además, no vienen en el informe.
+2. **Qué tipo de agente conviene.** **Ninguno con IA.** El cruce es determinista: un número que se
+   busca en SAP. Un asociador con puntaje o Gemini serían más caros de construir y de explicar, para
+   el 3 % que queda sin folio, que bodega resuelve a mano en segundos. La comparación que se hizo
+   antes de medir está en la sección siguiente, por si ese 3 % crece.
+3. **Cómo encaja con lo que existe.** Ver "Cómo encaja con lo que existe": el ciclo de hoy
+   (estado, PDF y cierre) no cambia. Cambian el punto de partida (el informe, no la guía), la
+   importación (por folio, de cualquier serie) y que un envío pueda tener varias guías.
+4. **Tareas chicas con criterios de aceptación**: ver "Tareas".
+
+## Decisiones
+
+### D-01 No hace falta un agente con IA
+- **Opciones**:
+  1. Reglas con puntaje (monto, teléfono, comuna, nombre).
+  2. Gemini que decide.
+  3. Reglas y Gemini como desempate.
+  4. El folio de la GD como llave, más tres controles.
+- **Elegida**: la 4.
+- **Por qué**: la fase 0 mostró que el folio está en el 97 % de los envíos y que lleva a la GD
+  correcta (la comuna calza en el 96 %, y el resto parece escrita distinto).
+  - Las opciones 1 a 3 se pensaron para el caso en que el folio no estuviera. Ahora solo servirían
+    para el 3 %, y ese 3 % lo resuelve bodega con "Fijar número".
+  - Antes de medir se compararon así:
+
+    | | Reglas con puntaje | Gemini decide | Reglas y Gemini |
+    |---|---|---|---|
+    | Costo | US$0 | Centavos al mes | Centavos al mes |
+    | Cómo se explica | Señal por señal | Un texto generado | Señales más una nota |
+    | Cómo se prueba | Tests deterministas | Evaluación estadística | Las dos |
+    | Infraestructura | Nada | `roles/aiplatform.user` para `guias-vm` [Owner] | Lo mismo |
+    | Datos que necesita | Dirección, teléfono, valor declarado, que hay que leer del detalle | Lo mismo | Lo mismo |
+
+### D-02 Partir del informe de Samex y no de la guía
+- **Opciones**:
+  1. Seguir buscando cada guía por su folio en el portal (hoy).
+  2. Bajar el "Reporte envios completo" y resolver en el backend.
+- **Elegida**: la 2.
+- **Por qué**:
+  - La guía de un envío Samex casi nunca está en la app, así que no hay qué buscar.
+  - Un CSV por corrida (20 a 80 s) reemplaza una búsqueda de ~10 s por guía.
+  - El CSV ya trae el estado y la hora de entrega: el detalle del envío ya no hace falta. El portal
+    se sigue usando solo para bajar el PDF.
+- **Ventana**: el lector pide los envíos emitidos en los últimos `SAMEX_DIAS_INFORME` días (21 por
+  defecto). Una guía asociada cuyo envío sale de la ventana se sigue buscando por número, como hoy.
+
+### D-03 Traer la GD por su folio, de cualquier serie
+- **Qué**: el backend pide a SAP las `DeliveryNotes` con esos `FolioNumber`, no anuladas, sin
+  filtro de serie ni de abierta o cerrada.
+  - Las pasa por el mismo `mapear` y `sincronizarDesdeSap` de la sincronización: una guía ya
+    importada se refresca, no se duplica.
+- **Por qué**: que Samex tenga un envío con ese folio prueba que la GD salió por Samex. Los filtros
+  de la sincronización existen para no traer ventas que nadie despacha, y acá esa duda no existe.
+- **Límite**: solo envíos que Samex recibió en una agencia de `GUIAS_SAMEX_AGENCIAS_ORIGEN`
+  (`SANTIAGO` por defecto). Los de Concepción o Puerto Montt son de esas sucursales, que no usan la
+  app.
+- **No se toca** una GD con `U_EstadoLog` en T, E o R escrito por otro (no está en P ni vacía), ni
+  una guía ya resuelta en la app.
+
+### D-04 La guía que nombra un envío queda marcada SAMEX sola
+- **Qué**: al traerla o encontrarla, la guía queda con `transportista = SAMEX`, recibida a la hora
+  de emisión del envío, y a SAP va `T` con SAMEX. Es lo mismo que hoy pasa con
+  `U_Despachador = SAMEX` desde SAP.
+- **Por qué**: el envío lo creó el jefe de bodega en el portal; marcarla otra vez en la app es
+  repetir esa decisión. Bodega la puede cambiar igual que hoy.
+- **Excepción**: si la guía ya está en la app **asignada a un repartidor o a otro transportista**,
+  no se cambia: queda en "Samex: revisar" ("Samex tiene el envío N para esta guía, asignada a X").
+
+### D-05 Cuándo se asocia solo
+Se asocia solo, como `ASOCIADO`, cuando se cumple **todo**:
+1. un número del envío es el `FolioNumber` de **exactamente una** DeliveryNote no anulada;
+2. la GD tiene fecha entre 7 días antes de la emisión del envío y el mismo día;
+3. la agencia de origen está en `GUIAS_SAMEX_AGENCIAS_ORIGEN`;
+4. la comuna de destino de Samex aparece en la dirección, la dirección del pie o el pie de la GD,
+   sin tildes ni puntuación;
+5. ese folio no lo nombra otro envío de la ventana.
+
+Si falla la 4 o la 5, la GD queda propuesta y bodega confirma: así un folio mal tipeado que da con
+otra GD no se cierra solo. Si falla la 1, la 2 o la 3, el envío queda "sin guía", con el motivo.
+
+### D-06 Un envío puede ser de varias guías
+- **Qué**: se reemplaza `uq_envio_externo_numero` (único por transportista y número) por un índice
+  no único.
+  - Cada guía sigue teniendo una sola fila (`uq_envio_externo_guia`).
+  - El PDF de ese envío cierra todas sus guías.
+- **Por qué**: 2 de 68 envíos de noviembre llevaban dos GD.
+- **El riesgo que cuidaba la restricción** (dos guías con el mismo envío por error) lo cubre ahora
+  D-05: cada guía entra porque su propio folio está en ese envío. "Fijar número" a mano sigue
+  rechazando un número que ya es de otra guía, salvo que bodega lo confirme.
+
+### D-07 Encendido por etapas
+- **`GUIAS_SAMEX_IMPORTAR`** (nuevo, `false` por defecto):
+  - con `false`, el backend guarda el informe y anota qué haría con cada envío (qué GD, qué
+    control falló), **sin traer guías ni escribir en SAP**: es la sombra;
+  - con `true`, trae, marca y asocia.
+- **`GUIAS_SAMEX_MODO`**, el que ya existe, sigue decidiendo si se cierra (`registrar` o `cerrar`).
+- **Por qué**: traer GD de las series 71 y 72 y escribirles `T` en SAP es nuevo, y conviene verlo
+  antes con datos reales sin consecuencias.
+
+### D-08 Qué se guarda del informe
+- **Una fila por envío** en `envio_portal`:
+  - número, emisión, agencia de origen, comuna de destino, servicio, `REF1`, los números de
+    documento, estado, fecha y hora de entrega y bultos;
+  - y lo que se decidió: `GUIA`, `PROPUESTA`, `SIN_GUIA`, `TRASLADO` u `OTRA_AGENCIA`, con su
+    motivo y la guía o guías.
+- **No se guarda** destinatario, quien recibe ni RUT: el lector los descarta al leer el CSV. Por
+  eso no hace falta una purga.
+
+## Cómo encaja con lo que existe
+
+| Pieza de hoy | Qué cambia |
+|---|---|
+| `ResultadoEnvio` (`NO_ENCONTRADO`, `CONFLICTO`, `ASOCIADO`) | Nada |
+| `envio_externo.numero` único por transportista | Pasa a índice no único (D-06) |
+| `envio_externo.fijado_a_mano` | Nada: lo que confirma bodega queda ahí (A-06 descartó `asociado_por`) |
+| `aplicar` y la búsqueda por número | Siguen para las guías cuyo envío salió de la ventana del informe |
+| La búsqueda por folio del lector (`buscar_guia`) | Se retira: el informe la reemplaza |
+| `pendientes` | Solo las asociadas cuyo envío ya no está en la ventana |
+| `guardarEvidencia` | Busca todas las guías del envío y las cierra juntas |
+| `GuiaSyncService` y sus filtros | No cambian; la importación por folio usa `mapear` y `sincronizarDesdeSap`, sin los filtros |
+| `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS` | Puede seguir en `SAMEX`: esas guías entran por el informe cuando Samex tiene el envío |
+| "Fijar número" | Sigue; resuelve a mano el 3 % sin folio |
+| Bloque "Samex: revisar" | Suma los envíos sin guía y las propuestas |
+
+**Plan padre**:
+- Su **D-06** ("partir de la guía") queda reemplazada por D-02 de este plan.
+- Su **D-10** ("decide bodega") se mantiene, pero el envío creado por bodega en el portal ya cuenta
+  como esa decisión (D-04).
+- **T-22** (el portal en seco) es A-10 de este plan.
+- **T-23** (la sombra) es A-13.
+- **T-24** (encender el cierre) y **T-25** (la carga inicial) son A-14, después de la sombra.
+
+**La regla de oro** (ninguna guía se cierra con el PDF de otra) se cumple así:
+- Solo se asocia solo con los cinco controles de D-05; si no, decide bodega.
+- El cierre sigue exigiendo que la página 1 del PDF nombre ese envío (Samex T-12).
+- Una guía resuelta no se toca nunca.
+
+## Supuestos
+
+- El jefe de bodega sigue escribiendo el folio de la GD en el envío: lo hizo en el 97 % de
+  noviembre.
+- `NOMBRE AG. ORIGEN = SANTIAGO` identifica lo que despacha la bodega de Santiago.
+- Los traslados entre sucursales no son DeliveryNotes y no le importan a la app.
+- El informe de Samex mantiene sus columnas. Si cambian, el lector falla con `PortalCambio` y suena
+  la alerta.
+- Escribir `U_EstadoLog` y `U_Despachador` en GD de las series 71 y 72 no molesta a esas
+  sucursales (pregunta 2).
+
+## Preguntas abiertas
+
+1. **¿Qué filtro de serie tiene producción (`GUIAS_SYNC_FILTRO_EXTRA` en `/opt/guias/.env`)?**
+   *Por defecto: `Series eq 11`, según `CLAUDE.md`.*
+2. **¿Pueden entrar a la app, marcadas SAMEX y con `T`/`E` en SAP, las GD de Antofagasta (71) y
+   Concepción (72) que salen por Samex desde Santiago?** Son el 70 % de los envíos.
+   *Por defecto: sí.*
+3. **¿Y los envíos que Samex recibe en otras agencias (Concepción, Puerto Montt)?**
+   *Por defecto: no; se cuentan y se ignoran.*
+4. **¿Una guía que aparece en el informe de Samex queda marcada SAMEX sola (D-04)?**
+   *Por defecto: sí; bodega la puede cambiar.*
+5. **¿Desde qué fecha se toman los envíos al encender?** Los de noviembre ya están casi todos
+   entregados, y cerrarlos escribe `E` en SAP.
+   *Por defecto: desde el día en que se enciende; noviembre se decide en Samex T-25.*
+
+Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
+
+6. **¿Se puede editar un envío en el portal de Samex?** Si se puede, corregir allá un folio mal
+   tipeado debería volver a clasificar el envío. Hoy la decisión no se recalcula: un envío que quedó
+   `SIN_GUIA` se queda así.
+   *Por defecto: no se recalcula; bodega usa "Fijar número".*
+7. **¿Una guía que ya está en la app, y que alguien dejó en E o R en SAP sin pasar por ella, se
+   toca?** D-03 dice que no, pero hoy `U_EstadoLog` solo se revisa en las GD que no están en la app.
+   *Por defecto: se aplica la misma regla, en A-06b.*
+8. **¿El detalle del envío en el portal muestra el folio entre sus referencias?** La búsqueda por
+   número (`registrar`) lo exige. Si no lo muestra, deja en `CONFLICTO` lo que el informe asoció.
+   *Por defecto: A-10 lo comprueba en seco contra el portal real.*
+
+## Riesgos
+
+| Riesgo | Probabilidad | Impacto | Mitigación |
+|---|---|---|---|
+| Un folio mal tipeado da con otra GD real | Baja | Alto | La fecha (0 a 7 días) y la comuna tienen que calzar; si no, decide bodega |
+| Escribir `T` o `E` en GD de otras sucursales choca con su proceso | Media | Medio | Pregunta 2; la primera semana de la sombra (A-13) no escribe en SAP |
+| El jefe deja de escribir el folio | Baja | Medio | "Samex: revisar" lo muestra; queda A-15 como plan B |
+| Samex cambia el informe (columnas, formato) | Media | Alto | Columnas por nombre; si falta una, `PortalCambio` y alerta |
+| El informe tarda o el portal se cae | Media | Bajo | La corrida termina en 0 con aviso y se reintenta la hora siguiente |
+| Comunas escritas distinto ("TILTIL", "TIL TIL") | Media | Bajo | Van a bodega como propuesta; se agregan alias si se repiten |
+| Una GD de otra serie que la app no sabe mostrar (dirección, pie) | Baja | Bajo | Pasa por el mismo `mapear` que las de la serie 11 |
+
+**Costo**: ninguno nuevo. Un informe por corrida reemplaza las búsquedas por guía, y no hay IA.
+
+## Tareas
+
+### Fase 0: spikes (hechos)
+
+- [x] **A-01 Cómo listar los envíos y qué trae cada uno** · S · Hecha el 2026-12-01.
+  - **Resultado**: el "Reporte envios completo" en CSV (sección "Listar los envíos" de
+    `samex/docs/portal.md`). `spike/explorar.py` suma los modos `envios-estructura` y
+    `envios-informe <desde> <hasta>`.
+  - [x] `portal.md` dice qué fuente usar, con qué columnas y con qué límites.
+  - [x] Tiempos medidos: 21 s una semana y 82 s un mes.
+  - [x] Lo que tiene datos de clientes quedó en `spike/salida/`, fuera de git.
+- [x] **A-02 Claves de SAP de una GD (TEST)** · S · Hecha el 2026-12-01.
+  - **Resultado**: `spike/claves_sap_test.py`. Series y numeración de GD y facturas; los campos de
+    la cabecera existen; `TargetAbsEntry` no existe en las líneas. Ya no hace falta, porque la llave
+    es el folio.
+- [x] **A-03 Muestra contra PRODUCTIVO** · M · Hecha el 2026-12-01, con 108 envíos (el plan pedía
+  30).
+  - **Resultado**: `spike/folios_productivo.py`, `gd_samex_productivo.py` y `validar_comuna.py`.
+    Los números están en "Resultado de la fase 0".
+  - **Diferencia con lo planeado**: la verdad no se tomó de las fotos de los PDF. Se tomó de que el
+    número sea el `FolioNumber` de una GD de fechas compatibles y que vaya a la misma comuna (69 de
+    72). La muestra de fotos queda para la sombra (A-13).
+  - **No hay conjunto dorado**: sin puntaje no hace falta. Los tests usan casos escritos a mano.
+
+### Fase 1: backend
+
+- [x] **A-04 Recibir el informe de Samex** · M · Depende de: — · Hecha el 2026-12-01, sin commit.
+  - **Resultado**: `V16__envio_portal.sql`, `EnvioPortal`, `EnvioPortalRepository`,
+    `InformeEnviosService.recibir` y `POST /api/integraciones/samex/informe`. Tests: 8 en
+    `InformeEnviosServiceTest` y 2 nuevos en `IntegracionSamexControllerTest`. Suite completa: 698
+    tests y 0 fallas.
+  - **Ajustes**:
+    - `resultado` y `motivo` **no van en V16**: los agrega A-05 en su migración, cuando hay quien los
+      llene.
+    - La respuesta es `{recibidos, nuevos, descartados}`; `necesitanEvidencia` la suma A-06, cuando
+      ya hay envíos asociados.
+    - `GUIAS_SAMEX_IMPORTAR` también lo agrega A-06: recibir el informe no toca guías en ningún modo
+      (hay un test que lo comprueba).
+    - Las fechas llegan como texto ISO y se leen fila por fila, para que una ilegible descarte solo
+      esa fila. Un número de documento que no es `[A-Za-z0-9-]` no se guarda.
+    - Si el JSON trae un campo de más (por ejemplo `destinatario`), se ignora y no se guarda.
+  - **Sabido**: dos corridas del lector al mismo tiempo podrían insertar el mismo envío y una
+    respondería 500 por la restricción única. Esa corrida se repite a la hora siguiente.
+  - **Qué** (lo planificado):
+    - Migración `V16__envio_portal.sql` (D-08): una fila por envío, con `transportista` y `numero`
+      únicos juntos, sus columnas, `resultado`, `motivo`, `primera_vez` y `ultima_vez`.
+    - `POST /api/integraciones/samex/informe` (rol `INTEGRACION`) recibe las filas ya reducidas por
+      el lector y las guarda; si un envío ya existe, lo refresca.
+    - Responde `{necesitanEvidencia: [numeros]}`, como el `envios` de hoy.
+  - **Criterios de aceptación**:
+    - [x] Mandar dos veces el mismo informe deja una fila por envío, con lo último.
+    - [x] Una fila inválida (sin número, una fecha ilegible) se descarta con motivo sin tumbar el
+      resto.
+    - [x] Con el JWT de bodega → 401; con el token del lector → 200.
+    - [x] Con `GUIAS_SAMEX_IMPORTAR=false` no se crea ni cambia ninguna guía.
+  - **Cómo verificar**: `mvnw test -Dtest=IntegracionSamexControllerTest,InformeEnviosServiceTest`.
+
+- [x] **A-05 Buscar la GD por folio y decidir** · M · Depende de: A-04 · Hecha el 2026-12-01, sin
+  commit.
+  - **Resultado**:
+    - Código: `SapClient.fetchGuiasPorFolio`, `ClasificadorEnvios` (las reglas, lógica pura),
+      `ClasificacionEnviosService`, `DecisionEnvio`, `V17__decision_del_envio_portal.sql` y la
+      propiedad `guias.samex.agencias-origen` (`GUIAS_SAMEX_AGENCIAS_ORIGEN`, `SANTIAGO` por
+      defecto).
+    - Tests: 21 en `ClasificadorEnviosTest`, 7 en `ClasificacionEnviosServiceTest` y 5 nuevos en
+      `SapClientTest`. Suite completa: 731 tests y 0 fallas.
+    - **Prueba de mutación**: con la comuna como subcadena (no como palabra completa) y sin mirar
+      los folios repetidos, fallan los 3 tests que lo cuidan.
+  - **Ajustes**:
+    - La columna se llama **`decision`** (enum `DecisionEnvio`), no `resultado`, para no
+      confundirla con `envio_externo.resultado`. Suma `folios_gd` (los folios de las GD que la
+      sostienen) y `decidido_en`.
+    - `POST .../informe` clasifica después de guardar y responde además `clasificados` (cuántos por
+      decisión) y `sinClasificar` (los que quedaron porque SAP no respondió).
+    - La comuna se compara como palabra completa, sin alias. Las 3 de noviembre escritas distinto
+      ("TILTIL", "SAN CLEMENTE", "SAN FRANCISCO DE MOSTAZAL") quedarían como propuesta.
+    - Si un folio nuevo ya estaba en un envío decidido `GUIA`, ese envío también pasa a
+      `PROPUESTA`. **A-06 tiene que respetar una asociación que ya exista**: pasar a propuesta no
+      la deshace.
+    - Con los UDF encendidos, la consulta por folio pide también `U_EstadoLog`, para A-06.
+    - Una GD fuera de fecha junto a otra que sirve se ignora sin motivo (suele ser una OC).
+  - **No probado contra SAP real**: la consulta por folio se probó contra el Service Layer falso. El
+    spike de A-03 hizo lo mismo contra PRODUCTIVO; la prueba real es A-12.
+  - **Qué** (lo planificado):
+    - `SapClient.guiasPorFolio(folios)`: `DeliveryNotes` con `FolioNumber eq …` en lotes de 15, no
+      anuladas, con el mismo `$select` de la sincronización. Los folios son números validados: no
+      entra texto del portal en la consulta.
+    - Por cada envío, los controles de D-05. El resultado queda en `envio_portal`: `GUIA`,
+      `PROPUESTA`, `SIN_GUIA`, `TRASLADO` u `OTRA_AGENCIA`, con su motivo. La migración `V17` agrega
+      esas dos columnas (A-04 las dejó fuera de V16).
+    - Un envío sin ningún número que sea DeliveryNote y con `REF1` de traslado → `TRASLADO`.
+    - Normalizar la comuna: sin tildes, mayúsculas, sin puntuación ni espacios dobles.
+  - **Criterios de aceptación** (test primero, uno por control: normal, borde y error):
+    - [x] Folio de una GD, en fecha, origen Santiago y misma comuna → `GUIA`.
+    - [x] Comuna distinta → `PROPUESTA`; folio nombrado por dos envíos → `PROPUESTA` en los dos.
+    - [x] GD 8 días antes o después del envío, folio inexistente o anulado → `SIN_GUIA` con motivo.
+    - [x] Origen Concepción → `OTRA_AGENCIA`; un traslado → `TRASLADO`.
+    - [x] Un envío con dos folios válidos → `GUIA` con las dos guías.
+    - [x] Con SAP caído, la corrida deja los envíos sin decidir y los retoma en la siguiente, sin
+      lanzar.
+  - **Cómo verificar**: `mvnw test -Dtest=ClasificadorEnviosTest,ClasificacionEnviosServiceTest,SapClientTest`.
+
+- [x] **A-06 Traer, marcar y asociar** · M · Depende de: A-05 · **Dividida el 2026-12-01**: lo de
+  un envío con varias guías pasó a A-06b, porque junto pasaba largo las ~400 líneas. Hecha el
+  2026-12-01, sin commit.
+  - **Resultado**:
+    - `AsociacionEnviosService.asociar`, `GuiaSyncService.importarSinFiltros`,
+      `GuiaService.marcarPorEnvioExterno`, `EnviosExternosService.asociarDesdeInforme` y la
+      propiedad `guias.samex.importar` (`GUIAS_SAMEX_IMPORTAR`, `false`).
+    - `POST .../informe` asocia después de clasificar y responde además `asociadas`, `importadas`,
+      `aPropuesta` y `necesitanEvidencia`.
+    - Tests: 11 en `AsociacionEnviosServiceTest` y 2 en `GuiaServiceTest`. Suite completa: 744 tests
+      y 0 fallas.
+    - **Prueba de mutación**: si se importa una GD que otro tomó en SAP, o se ignora el interruptor
+      apagado, fallan los 2 tests que lo cuidan.
+  - **Defensa en dos capas**: lo que bodega decidió (repartidor, otro transportista) se revisa antes
+    de marcar para darle el motivo a bodega, y `marcarPorEnvioExterno` lo vuelve a revisar (409) por
+    si cambió entre medio.
+  - **No probado contra SAP real**: con los UDF apagados (los tests), el empuje no sale y la guía
+    queda sin sincronizar. Que llegue `T`/SAMEX se comprueba con `EstadoLogistico` y en A-12.
+  - **Qué queda en A-06**:
+    - `GUIAS_SAMEX_IMPORTAR` (`false` por defecto). Apagado, no hace nada: lo decidido queda anotado
+      en `envio_portal` (A-05).
+    - Encendido, después de cada informe, para los envíos `GUIA` de los últimos 60 días sin asociar:
+      busca la GD en SAP por folio, la importa con el `mapear` de la sincronización
+      (`GuiaSyncService.importarSinFiltros`), la marca SAMEX, recibida a la hora de emisión del
+      envío, y la asocia en `envio_externo` (`EnviosExternosService.asociarDesdeInforme`).
+    - Lo que no se puede pasa a `PROPUESTA` con el motivo: la guía tiene repartidor u otro
+      transportista, ya está resuelta, la GD está en T, E o R en SAP sin estar en la app, o la guía
+      ya tiene otro envío.
+    - **Un envío con dos o más guías queda como `PROPUESTA`** hasta A-06b.
+    - Refresca el estado y la fecha de entrega de las guías ya asociadas (aunque su envío haya
+      pasado a propuesta) y responde `necesitanEvidencia` en `informe`.
+    - Si SAP no responde, no lanza: se intenta en el informe siguiente.
+  - **Ya no hace falta `asociado_por`**: el folio está entre las referencias del envío, así que
+    `aplicar` lo encuentra al buscar por número, y lo que confirma bodega queda en `fijado_a_mano`.
+  - **Qué** (lo planificado), solo con `GUIAS_SAMEX_IMPORTAR=true`:
+    - Cada GD de un envío `GUIA` pasa por `mapear` y `sincronizarDesdeSap`, sin los filtros de la
+      sincronización.
+    - Si la guía no tiene despacho, queda con `transportista = SAMEX`, recibida a la hora de
+      emisión del envío y `sincronizada = false` (D-04). Si tiene repartidor u otro transportista,
+      no se toca y el envío pasa a `PROPUESTA` con ese motivo.
+    - `envio_externo` queda `ASOCIADO` con el número, el estado y la fecha de entrega del informe,
+      y `asociado_por = FOLIO`.
+    - Migración `V18`: `envio_externo.asociado_por`, y el índice de `numero` pasa a no único
+      (D-06).
+    - `GUIAS_SAMEX_IMPORTAR` (D-07), y `necesitanEvidencia` en la respuesta de `informe`.
+    - `guardarEvidencia` cierra todas las guías del envío; `cerrarSiCorresponde` sigue igual por
+      guía.
+    - Confirmar una `PROPUESTA` reusa lo mismo con `asociado_por = BODEGA`.
+  - **Criterios de aceptación**:
+    - [x] Una GD de la serie 72, cerrada, entra a la app marcada SAMEX, y el empuje a SAP lleva `T`
+      y SAMEX.
+    - [x] Repetir el informe no duplica guías ni cambia la hora de recepción.
+    - [x] Una guía con repartidor no cambia, y el envío queda en `PROPUESTA` con el motivo.
+    - [x] Una guía ENTREGADA o RECHAZADA, o una GD con `U_EstadoLog` T, E o R escrito por otro, no
+      se toca.
+    - [ ] Con `cerrar`, un envío de dos guías con PDF cierra las dos, con el mismo PDF y la hora de
+      Samex.
+    - [x] Con `GUIAS_SAMEX_IMPORTAR=false`, nada de lo anterior pasa, pero el resultado queda
+      anotado.
+  - **Cómo verificar**:
+    `mvnw test -Dtest=AsociacionEnviosServiceTest,EnviosExternosServiceTest,GuiaServiceTest`.
+
+- [ ] **A-06b Un envío con varias guías** · S · Depende de: A-06
+  - **Qué**:
+    - Migración `V18`: `uq_envio_externo_numero` pasa a un índice no único (D-06).
+    - `EnvioExternoRepository.findByTransportistaAndNumero` devuelve una lista. `aplicar`,
+      `fijarNumero` y `asociarDesdeInforme` aceptan otra guía con el mismo número solo si su propio
+      folio está entre las referencias de ese envío.
+    - `guardarEvidencia` guarda el PDF una vez y lo deja en todas las guías del envío; con `cerrar`,
+      las cierra todas.
+    - Un envío `GUIA` con varios folios se asocia entero.
+    - Pregunta 7 (revisión P-02): una guía que ya está en la app, pendiente y sin dueño, cuya GD
+      alguien dejó en E o R en SAP, tampoco se marca: va a propuesta, como la que no está en la app.
+  - **Criterios de aceptación**:
+    - [ ] Un envío con dos guías las asocia a las dos, y con `cerrar` y el PDF las cierra a las dos,
+      con el mismo PDF y la hora de Samex.
+    - [ ] "Fijar número" sigue rechazando un número que es de otra guía.
+  - **Cómo verificar**: `mvnw test -Dtest=EnviosExternosServiceTest,AsociacionEnviosServiceTest`.
+
+- [ ] **A-07 Lo que ve bodega** · S · Depende de: A-05
+  - **Qué**:
+    - `GET /api/envios-externos` suma los envíos de la ventana que no quedaron en `GUIA`, con su
+      motivo: sin guía, propuesta, y cuántos traslados y de otra agencia se ignoraron.
+    - `POST /api/envios-externos/{numero}/confirmar {guiaId}` y `.../descartar`.
+    - Todo solo para `JEFE_BODEGA`, con su `@PreAuthorize`.
+  - **Criterios de aceptación**:
+    - [ ] Un repartidor recibe 403.
+    - [ ] Confirmar una propuesta asocia como lo fijado a mano (`fijado_a_mano`); confirmar dos veces da lo
+      mismo.
+    - [ ] Descartar la saca de la lista y no vuelve en el informe siguiente.
+  - **Cómo verificar**: `mvnw test -Dtest=EnvioExternoControllerTest`.
+
+- [ ] **A-08 Documentación del backend** · S · Depende de: A-04 a A-07
+  - **Qué**:
+    - En `CLAUDE.md`, la sección de Samex: el informe, la importación por folio, los controles,
+      los envíos de varias guías y las variables `GUIAS_SAMEX_IMPORTAR`,
+      `GUIAS_SAMEX_AGENCIAS_ORIGEN` y `SAMEX_DIAS_INFORME`.
+    - `env.ejemplo` con las variables nuevas.
+  - **Criterios de aceptación**:
+    - [ ] Cada variable y endpoint nuevos están en los dos archivos (grep).
+
+### Fase 2: el lector (repo `Guias/samex`)
+
+- [ ] **A-09 Bajar y leer el informe** · M · Depende de: A-01
+  - **Qué**:
+    - `Portal.informe(desde, hasta)`, el recorrido del spike: los campos de fecha por JS, el
+      diálogo del separador, la espera del enlace `fa-file-csv` (hasta 4 min) y la descarga.
+    - `lectores.leer_informe(bytes)`: UTF-8 con BOM, `;`, columnas por nombre. Devuelve solo las
+      de D-08: **descarta `DESTINATARIO`, `RECIBE` y `RUT_RECEPTOR`** sin guardarlas.
+    - Los números de documento, separados por `|`; la fecha y la hora de entrega juntas, en hora de
+      Chile.
+    - **Revisión R-07**: hay celdas con números separados por guion (`312075-312076`, y algunas de
+      más de 30 caracteres, todas de traslados en noviembre). El lector las parte por `[|,;/ -]`, y
+      el backend anota cuántos documentos descartó, en vez de decir "no trae números de documento".
+  - **Criterios de aceptación**:
+    - [ ] Fixture CSV escrito a mano (sin datos reales), con las 47 columnas y los casos de
+      noviembre: dos folios, `OTROS DOCUMENTOS` con `|`, números con guion, sin entrega, el carácter
+      mal codificado.
+    - [ ] Si falta una columna esperada → `PortalCambio`.
+    - [ ] Ningún campo personal llega al resultado (test).
+  - **Cómo verificar**: `pytest -q` y `ruff check .`.
+
+- [ ] **A-10 La corrida nueva** · S · Depende de: A-04, A-09
+  - **Qué**: el job:
+    1. baja el informe de los últimos `SAMEX_DIAS_INFORME` días;
+    2. lo manda a `informe`;
+    3. busca por número las `pendientes` que quedaron fuera de la ventana;
+    4. baja y sube los PDF que pida el backend, como hoy.
+
+    Se retira `buscar_guia` por folio. `DRY_RUN` muestra cuántos envíos y de qué clase, sin
+    mandarlos. Es también la Samex T-22.
+  - **De la revisión R-04**:
+    - `informe` puede tardar más que los 60 s de `guias_timeout`, porque clasifica y asocia contra
+      SAP. El POST lleva su propio timeout, de unos 5 minutos.
+    - Un 409 de `informe` es "ya hay uno procesándose": la corrida termina en 0 con aviso, sin
+      alerta.
+  - **Criterios de aceptación**:
+    - [ ] Un 409 de `informe` termina la corrida en 0 (test).
+    - [ ] Tests con `httpx.MockTransport` para `informe`.
+    - [ ] Los tres caminos de salida siguen probados.
+    - [ ] Una corrida en seco contra el portal real termina en 0.
+  - **Cómo verificar**: `pytest -q` y `python -m app.job` con `DRY_RUN=true`.
+
+### Fase 3: frontend (repo `Frontend`)
+
+- [ ] **A-11 Samex: revisar, con envíos sin guía y propuestas** · M · Depende de: A-07
+  - **Qué**:
+    - En el bloque "Samex: revisar", los envíos sin guía y las propuestas: número, fecha, comuna,
+      números de documento, motivo, y "Confirmar con la guía…" o "Descartar".
+    - Una guía que llegó por el informe dice "Llegó por Samex (envío N)".
+    - La lógica pura va en `features/bodega/envios-externos.ts`.
+  - **Criterios de aceptación**:
+    - [ ] `envios-externos.spec` cubre los textos de cada motivo y el orden (los más viejos
+      primero).
+    - [ ] Confirmar recarga la tabla.
+  - **Cómo verificar**: `pnpm test` y el build.
+
+### Fase 4: pruebas por etapas y salida
+
+- [ ] **A-12 Punta a punta en `/gd-prueba/`** · S · Depende de: A-06, A-10, A-11
+  - **Qué**: TEST no tiene envíos reales con sus folios, así que `scripts/simular_informe.py` manda
+    filas de informe inventadas que nombran folios de TEST (212, 228, 234), incluida una de la serie
+    72 si existe en TEST, una con comuna distinta, una con dos folios y un traslado.
+  - **Criterios de aceptación**:
+    - [ ] Con `GUIAS_SAMEX_IMPORTAR=false`, solo se anota.
+    - [ ] Con `true`, las guías entran marcadas y SAP TEST muestra `T`/SAMEX.
+    - [ ] Con `simular_entrega.py` se cierran y llega `E`.
+    - [ ] La de comuna distinta queda propuesta; el traslado, ignorado.
+- [ ] **A-13 Sombra en producción** · S · Depende de: A-12 y Samex T-16 · Reemplaza a Samex T-23
+  - **Qué**:
+    1. Desplegar.
+    2. Configurar `GUIAS_SAMEX_IMPORTAR=false` y `GUIAS_SAMEX_MODO=registrar`, con el job sin
+       `DRY_RUN`.
+    3. Durante 1 semana, revisar lo anotado.
+    4. Después, `GUIAS_SAMEX_IMPORTAR=true` otra semana, todavía en `registrar`.
+  - **Criterios de aceptación**:
+    - [ ] Al menos el 90 % de los envíos a clientes desde Santiago en `GUIA`
+      (`select decision, count(*) from envio_portal group by 1`).
+    - [ ] 0 errores en una muestra de 10 PDF revisados contra su guía.
+    - [ ] Las guías importadas muestran `T`/SAMEX en SAP productivo.
+- [ ] **A-14 Encender el cierre** · S · Depende de: A-13
+  - **Qué**: Samex T-24 (`GUIAS_SAMEX_MODO=cerrar`) y, si se decide (pregunta 5), Samex T-25 para
+    los envíos anteriores.
+  - **Rollback**: volver a `registrar` o a `GUIAS_SAMEX_IMPORTAR=false`. "Quitar número" deshace
+    una asociación mientras la guía siga pendiente.
+  - **Criterios de aceptación**:
+    - [ ] Las primeras 10 guías cerradas tienen el PDF correcto, la hora de Samex y `E` en SAP.
+
+### Fase 5: opcional
+
+- [ ] **A-15 Asociador por puntaje para los envíos sin folio** · M · Entra solo si en la sombra
+  más del 10 % de los envíos a clientes quedan sin guía.
+  - **Qué**: el diseño de la primera versión de este plan: monto, teléfono, comuna y nombre, leídos
+    del detalle del envío, con propuestas para bodega y sin aplicarse solo.
+
+## Registro de cambios del plan
+
+- 2026-11-30: borrador, pedido por la sesión de Samex porque el folio de la GD no aparecía en los
+  envíos reales. Recomendaba un asociador por reglas con puntaje y Gemini solo como desempate.
+- 2026-12-01: plan aprobado; fase 0 hecha el mismo día.
+  - **Hallazgos**:
+    - El informe de Samex trae el folio de la GD en el 97 % de los envíos a clientes desde
+      Santiago.
+    - Esas GD no estaban en la app: 70 % de las series 71 y 72, casi todas cerradas.
+    - Las guías de TEST no pueden coincidir nunca con envíos reales.
+  - **Decisión** (puerta G-0): no se construye el asociador con puntaje ni se usa IA.
+    - El lector baja el informe.
+    - El backend trae la GD por folio, de cualquier serie, la marca SAMEX y la asocia con
+      controles de fecha, comuna y origen.
+    - Un envío puede ser de varias guías.
+  - **Las tareas de las fases 1 a 5 se reescribieron**; falta aprobarlas, y quedan 5 preguntas
+    abiertas.
+- 2026-12-01: el usuario aprueba el diseño nuevo. A-04 hecha (ver la tarea): `resultado` y `motivo`
+  pasan a la migración de A-05 (V17), y `asociado_por` a la de A-06 (V18).
+- 2026-12-01: A-05 hecha. La columna de la decisión se llama `decision` y no `resultado`. Un folio
+  repetido pasa a propuesta también el envío anterior, y A-06 tiene que respetar una asociación que
+  ya exista.
+- 2026-12-01: A-06 dividida (el envío con varias guías pasa a A-06b) y hecha. Se descarta
+  `asociado_por`: el folio está entre las referencias del envío y lo confirmado por bodega ya queda en
+  `fijado_a_mano`.
+- 2026-12-01: **revisión de A-04 a A-06** (`revision-exhaustiva`): cambios requeridos. Se corrigieron
+  R-01 a R-06 y se sumaron los tests de R-08 (suite completa: 764 tests y 0 fallas):
+  - **R-02, la regla de oro**: la evidencia es de un número de envío. Si el número de un seguimiento
+    cambia, `EnvioExterno.setNumero` descarta su PDF, su hash, su fecha de entrega y `fijado_a_mano`.
+    Antes, una guía podía cerrarse con el PDF de otro envío. Además, el informe no pisa un número que
+    fijó bodega (409).
+  - **R-01**: si bodega quita o cambia el número que puso el informe, ese envío pasa a `PROPUESTA`
+    y no se vuelve a asociar solo ni a marcar la guía.
+  - **R-03**: solo se buscan folios que caben en 32 bits (en noviembre había 15 números más grandes).
+    Si SAP rechaza un lote con un 4xx, se reintenta envío por envío y solo queda pendiente el malo;
+    si SAP no responde, no se insiste.
+  - **R-04**: `ProcesoInformeService` procesa un informe a la vez (el segundo recibe 409), y en la
+    asociación un envío que falla no corta la corrida. Lo del lector pasa a A-10.
+  - **R-05**: si el envío ya es de otra guía, no se trae la GD.
+  - **R-06**: solo se refrescan los envíos que vinieron en el informe de esta corrida.
+  - **Prueba de mutación**: con cada corrección desactivada fallan los 7 tests que la cuidan.
+  - **Pendiente**:
+    - R-07 pasa a A-09.
+    - R-09 queda en este plan (criterios marcados, nombres de tests) y en A-08.
+    - Las preguntas 6 a 8 son nuevas.
+    - Los tests de servicio siguen siendo transaccionales de punta a punta: no ejercitan los límites
+      de transacción reales (R-08).

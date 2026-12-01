@@ -437,6 +437,30 @@ public class GuiaService {
     }
 
     /**
+     * El informe del transportista externo muestra que la guía salió con él (plan
+     * {@code asociacion-envios-samex}): queda marcada como si bodega lo hubiera elegido en la app
+     * ({@link #definirTransportista}), pero recibida a la hora en que el transportista creó el
+     * envío, no cuando la app se enteró. En SAP es T con el transportista.
+     *
+     * <p>Solo una guía pendiente que nadie lleva: lo que bodega decidió en la app (un repartidor,
+     * otro transportista) no lo pisa el informe. Quien llama lo revisa antes, para decirle a bodega
+     * por qué no se asoció; acá se vuelve a mirar por si cambió entre medio.
+     */
+    @Transactional
+    public Guia marcarPorEnvioExterno(Long id, String transportista, Instant recibida) {
+        Guia guia = obtenerPendiente(id, "Solo se puede marcar una guía PENDIENTE");
+        if (guia.getRepartidorId() != null || guia.getTransportista() != null) {
+            throw new ApiException(HttpStatus.CONFLICT,
+                    "La guía folio " + guia.getFolio() + " ya tiene un repartidor o un transportista");
+        }
+        rutaRepository.quitarGuiaDeRutas(id, hoy());
+        guia.setTransportista(transportista);
+        guia.setRecibidaPorRepartidor(true);
+        guia.setFechaRecepcionRepartidor(recibida);
+        return guardarYReflejar(guia);
+    }
+
+    /**
      * El transportista de la lista que nombra el U_Despachador de SAP, con el nombre de la lista
      * ("samex " → "SAMEX"). Null si viene vacío o es otra cosa, como el nombre de una persona.
      */

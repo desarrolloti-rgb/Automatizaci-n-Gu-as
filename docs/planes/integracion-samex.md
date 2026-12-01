@@ -331,7 +331,9 @@ teléfonos, fotos de firmas y el RUT de quien recibió.
 ## Supuestos
 
 - El jefe escribe el folio, tal cual, entre las referencias del envío (comprobado en 6 de 6 envíos
-  revisados en T-01).
+  revisados en T-01). **Se cumple en el 97 %** de los envíos a clientes desde Santiago
+  (noviembre de 2026), pero esas GD casi nunca están en la app: son de las series 71 y 72, o están
+  cerradas. Ver `asociacion-envios-samex.md`.
 - Un envío es una guía y una guía es un envío (confirmado por el usuario).
 - Sin evidencia no se cierra: un envío entregado sin PDF queda registrado y a la vista, pero la
   guía sigue en tránsito.
@@ -1066,3 +1068,16 @@ Ninguna por ahora. Las respondidas están en el registro de cambios.
     integraciones con 16 MB en `guias-prueba-locations.conf`.
 - 2026-11-23: T-19 y T-20 hechas. **Las fases 1 (backend) y 3 (frontend) están completas.**
   Faltan la fase 2 (el lector, T-11 a T-16) y la fase 4 (pruebas por etapas y salida).
+- 2026-11-30: en los envíos reales de Samex **ningún número de las referencias coincidía con las
+  guías de la app**, así que D-06 no asociaba nada. Se abrió el plan `asociacion-envios-samex.md`.
+- 2026-12-01: su fase 0 encontró la causa. El folio sí está (97 % de los envíos a clientes desde
+  Santiago, en `DOC 1` o `DOC 2` del informe de Samex), pero la GD no estaba en la app:
+  - el 70 % son de las series 71 (ANT) y 72 (CCP), que la sincronización no trae;
+  - casi todas están cerradas (facturadas);
+  - las guías de TEST tienen folios propios y no pueden coincidir con envíos reales.
+
+  Ese plan reemplaza D-06: el lector baja el "Reporte envios completo" y el backend trae la GD por
+  folio, de cualquier serie, y la marca SAMEX. Cambia la fase 4:
+  - T-22 es su A-10.
+  - T-23 es su A-13.
+  - T-24 y T-25 son su A-14.

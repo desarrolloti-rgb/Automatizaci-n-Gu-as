@@ -1,5 +1,6 @@
 package com.calimport.guias.controller;
 
+import java.time.Instant;
 import java.util.List;
 
 import org.springframework.http.MediaType;
@@ -16,6 +17,9 @@ import com.calimport.guias.service.EnviosExternosService;
 import com.calimport.guias.service.EnviosExternosService.EvidenciaGuardada;
 import com.calimport.guias.service.EnviosExternosService.Pendiente;
 import com.calimport.guias.service.EnviosExternosService.ResultadoBusqueda;
+import com.calimport.guias.service.InformeEnviosService.FilaInforme;
+import com.calimport.guias.service.ProcesoInformeService;
+import com.calimport.guias.service.ProcesoInformeService.InformeProcesado;
 
 /**
  * Lo que usa el lector del portal de Samex ({@code samex-sync}, Cloud Run Job): pide las guías que
@@ -30,9 +34,11 @@ public class IntegracionSamexController {
     static final String SAMEX = "SAMEX";
 
     private final EnviosExternosService envios;
+    private final ProcesoInformeService proceso;
 
-    public IntegracionSamexController(EnviosExternosService envios) {
+    public IntegracionSamexController(EnviosExternosService envios, ProcesoInformeService proceso) {
         this.envios = envios;
+        this.proceso = proceso;
     }
 
     /** Los PDF de entregas que el lector tiene que bajar del portal y subir. */
@@ -49,6 +55,17 @@ public class IntegracionSamexController {
     @PreAuthorize("hasRole('INTEGRACION')")
     public RespuestaRegistro registrar(@RequestBody List<ResultadoBusqueda> resultados) {
         return new RespuestaRegistro(envios.registrar(SAMEX, resultados));
+    }
+
+    /**
+     * El "Reporte envios completo" del portal, ya reducido por el lector a las columnas que la app
+     * usa: sin destinatario, sin quien recibió y sin su RUT. Se guarda, se buscan en SAP las GD de
+     * los envíos nuevos y se asocian ({@link ProcesoInformeService}). Si ya hay uno procesándose, 409.
+     */
+    @PostMapping("/informe")
+    @PreAuthorize("hasRole('INTEGRACION')")
+    public InformeProcesado recibirInforme(@RequestBody List<FilaInforme> filas) {
+        return proceso.procesar(SAMEX, filas, Instant.now());
     }
 
     /**

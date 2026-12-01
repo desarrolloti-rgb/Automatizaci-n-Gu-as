@@ -24,7 +24,9 @@ import com.calimport.guias.model.EnvioExterno;
 import com.calimport.guias.model.EstadoGuia;
 import com.calimport.guias.model.Guia;
 import com.calimport.guias.model.ResultadoEnvio;
+import com.calimport.guias.model.DecisionEnvio;
 import com.calimport.guias.repository.EnvioExternoRepository;
+import com.calimport.guias.repository.EnvioPortalRepository;
 import com.calimport.guias.repository.GuiaRepository;
 import com.calimport.guias.service.AlmacenamientoFotos.FotoGuardada;
 import com.calimport.guias.utils.ApiException;
@@ -51,6 +53,7 @@ public class EnviosExternosService {
 
     private final GuiaRepository guiaRepository;
     private final EnvioExternoRepository envioRepository;
+    private final EnvioPortalRepository envioPortalRepository;
     private final GuiaService guiaService;
     private final AlmacenamientoFotos almacenamiento;
     private final boolean cierraGuias;
@@ -62,10 +65,12 @@ public class EnviosExternosService {
      *     "cerar" mal escrito no puede quedar en registrar sin que nadie se entere.
      */
     public EnviosExternosService(GuiaRepository guiaRepository, EnvioExternoRepository envioRepository,
+                                 EnvioPortalRepository envioPortalRepository,
                                  GuiaService guiaService, AlmacenamientoFotos almacenamiento,
                                  @Value("${guias.samex.modo:registrar}") String modo) {
         this.guiaRepository = guiaRepository;
         this.envioRepository = envioRepository;
+        this.envioPortalRepository = envioPortalRepository;
         this.guiaService = guiaService;
         this.almacenamiento = almacenamiento;
         this.cierraGuias = switch (modo == null ? "" : modo.strip().toLowerCase(Locale.ROOT)) {
@@ -228,12 +233,14 @@ public class EnviosExternosService {
         EnvioExterno seguimiento = envioRepository.findByGuiaId(guiaId)
                 .orElseGet(() -> new EnvioExterno(guiaId, transportista, guia.getFolio(), Instant.now()));
         String limpio = numero == null ? "" : numero.strip();
+        String anterior = seguimiento.getNumero();
 
         if (limpio.isEmpty()) {
             seguimiento.setFijadoAMano(false);
             seguimiento.setNumero(null);
             seguimiento.setResultado(ResultadoEnvio.NO_ENCONTRADO);
             seguimiento.setMotivo("Bodega quitó el número de envío: se vuelve a buscar por el folio");
+            noVolverAAsociarSolo(transportista, anterior, "quitó", guia.getFolio());
             return envioRepository.save(seguimiento);
         }
         // Los números de Samex son dígitos; se admiten letras y guion por si otro transportista
@@ -247,11 +254,83 @@ public class EnviosExternosService {
             throw new ApiException(HttpStatus.CONFLICT,
                     "El envío " + limpio + " ya es de la guía folio " + deOtra.get().getFolio());
         }
+        if (anterior != null && !anterior.equals(limpio)) {
+            noVolverAAsociarSolo(transportista, anterior, "cambió", guia.getFolio());
+        }
         seguimiento.setNumero(limpio);
         seguimiento.setFijadoAMano(true);
         seguimiento.setResultado(ResultadoEnvio.ASOCIADO);
         seguimiento.setMotivo(null);
         return envioRepository.save(seguimiento);
+    }
+
+    /**
+     * Bodega quitó o cambió el envío que el informe del transportista le había asociado a la guía:
+     * ese envío pasa a propuesta, para que el informe siguiente no lo vuelva a asociar solo ni a marcar
+     * la guía (revisión R-01 del plan asociacion-envios-samex). Lo que decide bodega no lo pisa el
+     * informe.
+     */
+    private void noVolverAAsociarSolo(String transportista, String numero, String que, Long folio) {
+        if (numero == null) {
+            return;
+        }
+        envioPortalRepository.findByTransportistaAndNumero(transportista, numero)
+                .filter(envio -> envio.getDecision() == DecisionEnvio.GUIA)
+                .ifPresent(envio -> {
+                    envio.decidir(DecisionEnvio.PROPUESTA, "bodega " + que + " este envío de la guía folio " + folio,
+                            envio.foliosGd(), Instant.now());
+                    envioPortalRepository.save(envio);
+                });
+    }
+
+    /**
+     * Asocia la guía al envío que la nombra en el informe del transportista, o refresca el estado y
+     * la fecha de entrega si ya estaba asociada (plan {@code asociacion-envios-samex}). Es lo mismo
+     * que {@link #registrar} deja cuando encuentra el envío por el folio, pero el envío sale del
+     * informe y no de una búsqueda.
+     *
+     * <p>Una guía que ya no es de este transportista o ya se resolvió no se toca y devuelve false:
+     * entre que se decidió y ahora, bodega pudo cambiarla. Un envío que ya es de otra guía, o una
+     * guía que ya tiene otro envío, es un conflicto (409): no se asocia nada.
+     *
+     * @return si el envío está entregado y falta su PDF: el lector lo baja y lo sube aparte.
+     */
+    @Transactional
+    public boolean asociarDesdeInforme(String transportista, Long guiaId, String numero, String estadoPortal,
+                                       List<String> referencias, Instant fechaEntrega, Instant ahora) {
+        Guia guia = guiaRepository.findById(guiaId).orElse(null);
+        if (guia == null || guia.getEstado() != EstadoGuia.PENDIENTE
+                || !transportista.equals(guia.getTransportista())) {
+            return false;
+        }
+        Optional<EnvioExterno> deOtra = envioRepository.findByTransportistaAndNumero(transportista, numero)
+                .filter(otro -> !otro.getGuiaId().equals(guiaId));
+        if (deOtra.isPresent()) {
+            throw new ApiException(HttpStatus.CONFLICT, "El envío " + numero + " de " + transportista
+                    + " ya es de la guía folio " + deOtra.get().getFolio());
+        }
+        EnvioExterno seguimiento = envioRepository.findByGuiaId(guiaId)
+                .orElseGet(() -> new EnvioExterno(guiaId, transportista, guia.getFolio(), ahora));
+        // Un envío asociado, o uno que fijó bodega (aunque una búsqueda lo haya dejado en conflicto),
+        // no lo cambia el informe. El que quedó de una búsqueda sin resolver sí: al cambiar el número
+        // se descarta su PDF (EnvioExterno.setNumero).
+        if ((seguimiento.getResultado() == ResultadoEnvio.ASOCIADO || seguimiento.isFijadoAMano())
+                && seguimiento.getNumero() != null && !seguimiento.getNumero().equals(numero)) {
+            throw new ApiException(HttpStatus.CONFLICT, "La guía folio " + guia.getFolio()
+                    + " ya tiene el envío " + seguimiento.getNumero() + " de " + transportista
+                    + (seguimiento.isFijadoAMano() ? ", fijado por bodega" : ""));
+        }
+        seguimiento.setResultado(ResultadoEnvio.ASOCIADO);
+        seguimiento.setMotivo(null);
+        seguimiento.setNumero(numero);
+        seguimiento.setEstadoPortal(recortar(estadoPortal, 200));
+        seguimiento.setReferencias(recortar(String.join(", ", referencias == null ? List.of() : referencias), 500));
+        seguimiento.setFechaEntrega(fechaEntrega);
+        seguimiento.setUltimaBusqueda(ahora);
+        envioRepository.save(seguimiento);
+        // La que ya tenía su PDF de antes se cierra apenas se pasa a modo cerrar, como en registrar.
+        cerrarSiCorresponde(seguimiento);
+        return seguimiento.getFechaEntrega() != null && seguimiento.getEvidenciaUrl() == null;
     }
 
     // --- lo que ve bodega ---

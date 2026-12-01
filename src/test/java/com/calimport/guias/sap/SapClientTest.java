@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -234,6 +235,92 @@ class SapClientTest {
         SapClient cliente = new SapClient(sessionManager);
         assertThrows(IllegalStateException.class,
                 () -> cliente.fetchGuiasDeDespacho(LocalDate.of(2026, 11, 30), null, "", true));
+    }
+
+    // --- Las guías por folio: las que nombra un envío de Samex (plan asociacion-envios-samex) ---
+
+    @Test
+    void lasGuiasPorFolioNoFiltranSerieNiEstadoPeroSiLasAnuladas() {
+        // La GD de un envío de Samex puede ser de otra serie y estar cerrada: que Samex tenga el
+        // envío prueba que salió. U_EstadoLog se pide para no pisar una guía que tomó otro.
+        conServiceLayerFalso();
+        serviceLayer.expect(consultaDeGuias(p -> {
+                    assertEquals("Cancelled eq 'tNO' and (FolioNumber eq 312104 or FolioNumber eq 311903)",
+                            p.get("$filter"));
+                    assertEquals("DocEntry,FolioNumber,DocDate,CardName,Address,Address2,Comments,ClosingRemarks,"
+                            + "DocumentStatus,CancelStatus,U_Despachador,U_EstadoLog", p.get("$select"));
+                }))
+                .andExpect(header("Prefer", "odata.maxpagesize=100"))
+                .andRespond(withSuccess("{\"value\":[{\"DocEntry\":46301,\"FolioNumber\":312104}]}",
+                        MediaType.APPLICATION_JSON));
+
+        List<JsonNode> guias = new SapClient(sessionManager).fetchGuiasPorFolio(List.of(312104L, 311903L), true);
+
+        assertEquals(1, guias.size());
+        assertEquals(46301, guias.get(0).get("DocEntry").asInt());
+        serviceLayer.verify();
+    }
+
+    @Test
+    void sinLosUdfLasGuiasPorFolioNoLosPiden() {
+        // Nombrar un UDF que no existe hace que SAP rechace la consulta entera con 400.
+        conServiceLayerFalso();
+        serviceLayer.expect(consultaDeGuias(p -> assertEquals(
+                        "DocEntry,FolioNumber,DocDate,CardName,Address,Address2,Comments,ClosingRemarks,"
+                                + "DocumentStatus,CancelStatus", p.get("$select"))))
+                .andRespond(withSuccess("{\"value\":[]}", MediaType.APPLICATION_JSON));
+
+        new SapClient(sessionManager).fetchGuiasPorFolio(List.of(312104L), false);
+
+        serviceLayer.verify();
+    }
+
+    @Test
+    void lasGuiasPorFolioSePidenDeAQuince() {
+        // Un $filter con cientos de "or" es una URL que el servidor puede rechazar por larga.
+        conServiceLayerFalso();
+        List<Long> folios = new ArrayList<>();
+        for (long folio = 312001; folio <= 312016; folio++) {
+            folios.add(folio);
+        }
+        serviceLayer.expect(consultaDeGuias(p -> {
+                    assertEquals(15, p.get("$filter").split(" or ").length);
+                    assertTrue(p.get("$filter").contains("FolioNumber eq 312015"));
+                }))
+                .andRespond(withSuccess("{\"value\":[{\"DocEntry\":1,\"FolioNumber\":312001}]}",
+                        MediaType.APPLICATION_JSON));
+        serviceLayer.expect(consultaDeGuias(p -> assertEquals(
+                        "Cancelled eq 'tNO' and (FolioNumber eq 312016)", p.get("$filter"))))
+                .andRespond(withSuccess("{\"value\":[{\"DocEntry\":2,\"FolioNumber\":312016}]}",
+                        MediaType.APPLICATION_JSON));
+
+        List<JsonNode> guias = new SapClient(sessionManager).fetchGuiasPorFolio(folios, true);
+
+        assertEquals(2, guias.size());
+        serviceLayer.verify();
+    }
+
+    @Test
+    void sinFoliosNoSeLlamaASap() {
+        assertEquals(List.of(), new SapClient(sessionManager).fetchGuiasPorFolio(List.of(), true));
+
+        verify(sessionManager, never()).executeWithSession(any());
+    }
+
+    @Test
+    void unaRespuestaPorFolioSinValueOConOtraPaginaEsUnError() {
+        // Tomarla como "ninguna GD" dejaría el envío sin guía sin que nadie se entere. Y 15 folios
+        // no pueden dar más de 100 guías: si SAP dice que hay otra página, algo anda mal.
+        conServiceLayerFalso();
+        serviceLayer.expect(consultaDeGuias(p -> { }))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        serviceLayer.expect(consultaDeGuias(p -> { }))
+                .andRespond(withSuccess("{\"value\":[],\"odata.nextLink\":\"DeliveryNotes?$skip=100\"}",
+                        MediaType.APPLICATION_JSON));
+
+        SapClient cliente = new SapClient(sessionManager);
+        assertThrows(IllegalStateException.class, () -> cliente.fetchGuiasPorFolio(List.of(312104L), true));
+        assertThrows(IllegalStateException.class, () -> cliente.fetchGuiasPorFolio(List.of(312104L), true));
     }
 
     @Test

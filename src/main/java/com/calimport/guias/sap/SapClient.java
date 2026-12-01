@@ -2,6 +2,7 @@ package com.calimport.guias.sap;
 
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -86,13 +87,7 @@ public class SapClient {
         String filter = (filtroExtra == null || filtroExtra.isBlank())
                 ? porFecha
                 : porFecha + " and (" + filtroExtra + ")";
-        // U_Despachador es un UDF, como U_EstadoLog: se pide solo si existen en esta instalacion.
-        // Es donde bodega deja "SAMEX" al crear la guia en SAP. DocumentStatus y CancelStatus
-        // son estandar y los usa GuiaSyncService: una guia cerrada entra solo si el pie dice
-        // despacho, y el documento de anulacion no entra.
-        String campos = "DocEntry,FolioNumber,DocDate,CardName,Address,Address2,Comments,ClosingRemarks"
-                + ",DocumentStatus,CancelStatus"
-                + (conEstadoLogistico ? ",U_Despachador" : "");
+        String campos = camposDeGuia(conEstadoLogistico);
 
         ObjectNode todas = JsonNodeFactory.instance.objectNode();
         ArrayNode filas = todas.putArray("value");
@@ -134,6 +129,68 @@ public class SapClient {
         }
         throw new IllegalStateException("SAP siguio paginando las guias despues de "
                 + MAX_PAGINAS_GUIAS + " paginas");
+    }
+
+    /**
+     * Los campos de una guía que lee la sincronización.
+     *
+     * <p>U_Despachador es un UDF, como U_EstadoLog: se pide solo si existen en esta instalacion. Es
+     * donde bodega deja "SAMEX" al crear la guia en SAP. DocumentStatus y CancelStatus son estandar
+     * y los usa GuiaSyncService: una guia cerrada entra solo si el pie dice despacho, y el documento
+     * de anulacion no entra.
+     */
+    private static String camposDeGuia(boolean conEstadoLogistico) {
+        return "DocEntry,FolioNumber,DocDate,CardName,Address,Address2,Comments,ClosingRemarks"
+                + ",DocumentStatus,CancelStatus"
+                + (conEstadoLogistico ? ",U_Despachador" : "");
+    }
+
+    /** Folios por consulta: un $filter con cientos de "or" es una URL que el servidor puede rechazar. */
+    private static final int FOLIOS_POR_CONSULTA = 15;
+
+    /**
+     * Las guías de despacho con esos folios ({@code FolioNumber}), no anuladas, de cualquier serie y
+     * estén abiertas o cerradas. Son las GD que nombra un envío de un transportista externo (plan
+     * {@code asociacion-envios-samex}): que el transportista tenga el envío prueba que la guía salió,
+     * así que no se le aplican los filtros de la sincronización.
+     *
+     * <p>Trae los mismos campos que la sincronización, para poder importarlas igual, y con los UDF
+     * encendidos también {@code U_EstadoLog}: una guía que ya tomó otro no se pisa. El documento de
+     * anulación que SAP crea al anular trae {@code Cancelled = tNO}; lo descarta quien llama, por
+     * {@code CancelStatus}, igual que la sincronización.
+     *
+     * <p>Los folios son números: no entra texto del portal en la consulta.
+     *
+     * @return las filas, sin repetir el arreglo {@code value}; vacía si no hay folios.
+     * @throws IllegalStateException si una respuesta no trae {@code value} o trae otra página: tomarla
+     *     como "ninguna GD" dejaría el envío sin guía sin que nadie se entere.
+     */
+    public List<JsonNode> fetchGuiasPorFolio(Collection<Long> folios, boolean conEstadoLogistico) {
+        List<Long> lista = folios == null ? List.of() : List.copyOf(folios);
+        String campos = camposDeGuia(conEstadoLogistico) + (conEstadoLogistico ? ",U_EstadoLog" : "");
+        List<JsonNode> guias = new ArrayList<>();
+        for (int desde = 0; desde < lista.size(); desde += FOLIOS_POR_CONSULTA) {
+            List<Long> lote = lista.subList(desde, Math.min(desde + FOLIOS_POR_CONSULTA, lista.size()));
+            String filtro = "Cancelled eq 'tNO' and ("
+                    + String.join(" or ", lote.stream().map(folio -> "FolioNumber eq " + folio).toList()) + ")";
+            JsonNode respuesta = sessionManager.executeWithSession(cookie ->
+                    sessionManager.getRestClient().get()
+                            .uri("/DeliveryNotes?$filter={filter}&$select=" + campos + "&$orderby=DocEntry", filtro)
+                            .header("Cookie", cookie)
+                            .header("Prefer", "odata.maxpagesize=" + GUIAS_POR_PAGINA)
+                            .retrieve()
+                            .body(JsonNode.class));
+            JsonNode value = respuesta == null ? null : respuesta.get("value");
+            if (value == null || !value.isArray()) {
+                throw new IllegalStateException("SAP no devolvio un arreglo 'value' al buscar guias por folio");
+            }
+            if (hayOtraPagina(respuesta)) {
+                throw new IllegalStateException("SAP devolvio mas de " + GUIAS_POR_PAGINA + " guias para "
+                        + lote.size() + " folios");
+            }
+            value.forEach(guias::add);
+        }
+        return guias;
     }
 
     /** Guías por página. Con el {@code $select} acotado, cien filas son una respuesta liviana. */

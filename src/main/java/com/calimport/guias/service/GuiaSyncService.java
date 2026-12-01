@@ -10,6 +10,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import com.calimport.guias.model.Guia;
 import com.calimport.guias.model.OrigenDireccion;
 import com.calimport.guias.sap.FooterDespacho;
 import com.calimport.guias.sap.GuiaSap;
@@ -136,6 +137,23 @@ public class GuiaSyncService {
                     resumen(cerradasSinDespacho));
         }
         return new Resultado(guias.size(), descartadas, retiros, externas);
+    }
+
+    /**
+     * Importa una GD tal como la trae SAP, sin los filtros de la sincronización (serie, retiro en
+     * local, transportista externo, cerrada sin despacho). Es para la GD que nombra un envío de un
+     * transportista externo (plan {@code asociacion-envios-samex}): que el envío exista ya prueba que
+     * salió. Pasa por el mismo mapeo, así queda igual que una sincronizada, y es idempotente por
+     * DocEntry, como la sincronización.
+     *
+     * @return la guía, o null si la fila no sirve: el documento de anulación, o sin DocEntry o folio.
+     */
+    public Guia importarSinFiltros(JsonNode fila) {
+        if (esAnulacion(fila)) {
+            return null;
+        }
+        GuiaSap guia = mapear(fila);
+        return guia == null ? null : guiaService.sincronizarDesdeSap(guia);
     }
 
     /** Tope de folios por línea de log: un rango largo puede traer cientos de ventas de mesón. */

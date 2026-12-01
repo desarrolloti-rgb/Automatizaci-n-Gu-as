@@ -729,6 +729,33 @@ class GuiaServiceTest {
     }
 
     @Test
+    void elInformeDelTransportistaLaMarcaRecibidaALaHoraDelEnvio() {
+        // Plan asociacion-envios-samex: Samex tiene un envío con su folio, así que salió con Samex.
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaPendiente()));
+        devuelveLoQueGuarda();
+        Instant envio = Instant.parse("2026-11-24T18:21:43Z");
+
+        Guia resultado = service.marcarPorEnvioExterno(1L, "SAMEX", envio);
+
+        assertEquals("SAMEX", resultado.getTransportista());
+        assertTrue(resultado.isRecibidaPorRepartidor());
+        assertEquals(envio, resultado.getFechaRecepcionRepartidor());
+        assertFalse(resultado.isSincronizada());
+        verify(sincronizacionSap).empujar(resultado);
+    }
+
+    @Test
+    void elInformeNoPisaLoQueBodegaDecidio() {
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaConRepartidor()));
+
+        ApiException conRepartidor = assertThrows(ApiException.class,
+                () -> service.marcarPorEnvioExterno(1L, "SAMEX", Instant.now()));
+
+        assertEquals(HttpStatus.CONFLICT, conRepartidor.getStatus());
+        verify(sincronizacionSap, never()).empujar(any());
+    }
+
+    @Test
     void elTransportistaQuedaEscritoComoEnLaLista() {
         when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaPendiente()));
         devuelveLoQueGuarda();

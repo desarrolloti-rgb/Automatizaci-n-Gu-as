@@ -300,8 +300,12 @@ class EnviosExternosServiceTest {
     @Autowired
     private AlmacenamientoFotos almacenamiento;
 
+    @Autowired
+    private com.calimport.guias.repository.EnvioPortalRepository envioPortalRepository;
+
     private EnviosExternosService conModo(String modo) {
-        return new EnviosExternosService(guiaRepository, envioRepository, guiaService, almacenamiento, modo);
+        return new EnviosExternosService(guiaRepository, envioRepository, envioPortalRepository, guiaService,
+                almacenamiento, modo);
     }
 
     @Test
@@ -402,6 +406,75 @@ class EnviosExternosServiceTest {
         Guia cerrada = guiaRepository.findById(guia.getId()).orElseThrow();
         assertEquals(EstadoGuia.ENTREGADA, cerrada.getEstado());
         assertEquals(seguimientoDe(guia).getEvidenciaUrl(), cerrada.getUrlFoto());
+    }
+
+    // --- el PDF es de un envío: si cambia el número, el de antes ya no vale (revisión R-02) ---
+
+    /** Un seguimiento que tuvo el envío 999900000041 con su PDF y quedó en conflicto en otra búsqueda. */
+    private Guia conPdfDeOtroEnvio(long folio) {
+        Guia guia = guiaDeSamex(folio);
+        registrar(guia, envio("999900000041", ENTREGA, String.valueOf(folio)));
+        service.guardarEvidencia(SAMEX, "999900000041", PDF);
+        registrar(guia, envio("999900000041", ENTREGA, "otra cosa"));
+        assertEquals(ResultadoEnvio.CONFLICTO, seguimientoDe(guia).getResultado());
+        assertTrue(seguimientoDe(guia).getEvidenciaUrl() != null);
+        return guia;
+    }
+
+    @Test
+    void elInformeConOtroEnvioNoCierraLaGuiaConElPdfDelAnterior() {
+        EnviosExternosService cerrar = conModo("cerrar");
+        Guia guia = conPdfDeOtroEnvio(311301);
+
+        boolean necesita = cerrar.asociarDesdeInforme(SAMEX, guia.getId(), "999900000042", "Entregada",
+                List.of("311301"), ENTREGA, Instant.now());
+
+        assertTrue(necesita, "el PDF del envío nuevo se tiene que pedir");
+        EnvioExterno seguimiento = seguimientoDe(guia);
+        assertEquals("999900000042", seguimiento.getNumero());
+        assertNull(seguimiento.getEvidenciaUrl());
+        assertNull(seguimiento.getEvidenciaHash());
+        Guia sigue = guiaRepository.findById(guia.getId()).orElseThrow();
+        assertEquals(EstadoGuia.PENDIENTE, sigue.getEstado());
+        assertNull(sigue.getUrlFoto());
+    }
+
+    @Test
+    void fijarOtroNumeroDescartaElPdfDelAnterior() {
+        Guia guia = conPdfDeOtroEnvio(311311);
+
+        service.fijarNumero(guia.getId(), "999900000043");
+
+        EnvioExterno seguimiento = seguimientoDe(guia);
+        assertNull(seguimiento.getEvidenciaUrl());
+        assertNull(seguimiento.getFechaEntrega());
+        assertTrue(seguimiento.isFijadoAMano());
+    }
+
+    @Test
+    void volverAFijarElMismoNumeroConservaSuPdf() {
+        Guia guia = guiaDeSamex(311321);
+        registrar(guia, envio("999900000044", ENTREGA, "311321"));
+        service.guardarEvidencia(SAMEX, "999900000044", PDF);
+
+        service.fijarNumero(guia.getId(), "999900000044");
+
+        assertTrue(seguimientoDe(guia).getEvidenciaUrl() != null);
+    }
+
+    @Test
+    void elInformeNoPisaUnNumeroQueBodegaFijoAMano() {
+        Guia guia = guiaDeSamex(311331);
+        service.fijarNumero(guia.getId(), "999900000045");
+        // Aunque una búsqueda posterior lo deje en conflicto, el número lo eligió bodega.
+        registrar(guia, envio("999900000045", null, "311331"), envio("999900000047", null, "311331"));
+        assertEquals(ResultadoEnvio.CONFLICTO, seguimientoDe(guia).getResultado());
+
+        ApiException conflicto = assertThrows(ApiException.class, () -> service.asociarDesdeInforme(SAMEX,
+                guia.getId(), "999900000046", "En Reparto", List.of("311331"), null, Instant.now()));
+
+        assertEquals(HttpStatus.CONFLICT, conflicto.getStatus());
+        assertEquals("999900000045", seguimientoDe(guia).getNumero());
     }
 
     @Test
