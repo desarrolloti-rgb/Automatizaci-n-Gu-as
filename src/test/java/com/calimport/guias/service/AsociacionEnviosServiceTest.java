@@ -401,6 +401,24 @@ class AsociacionEnviosServiceTest {
         assertEquals(NUMERO, envioExternoRepository.findByGuiaId(guiaDe(46310).getId()).orElseThrow().getNumero());
     }
 
+    @Test
+    void unEnvioConfirmadoPorBodegaQuedaComoFijadoAMano() {
+        // A-07: bodega escribió el folio de un envío sin guía. Lo garantizó una persona, así que la
+        // búsqueda por número no le va a exigir el folio entre las referencias.
+        EnvioPortal envio = envioGuia(NUMERO, 30004178L);
+        envio.decidir(DecisionEnvio.SIN_GUIA, "ningún número es una GD", List.of(), AHORA);
+        envio.confirmarPorBodega(List.of(312075L), AHORA);
+        envioPortalRepository.saveAndFlush(envio);
+        sapDevuelve(gd(46310, 312075, null));
+
+        Asociacion asociacion = asociar(AHORA, NUMERO);
+
+        assertEquals(1, asociacion.asociadas());
+        EnvioExterno seguimiento = envioExternoRepository.findByGuiaId(guiaDe(46310).getId()).orElseThrow();
+        assertEquals(ResultadoEnvio.ASOCIADO, seguimiento.getResultado());
+        assertTrue(seguimiento.isFijadoAMano());
+    }
+
     // --- un envío con varias guías (A-06b) ---
 
     @Test

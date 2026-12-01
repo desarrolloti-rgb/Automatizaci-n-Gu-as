@@ -18,6 +18,9 @@ public interface EnvioPortalRepository extends JpaRepository<EnvioPortal, Long> 
     /** Los envíos de un informe que ya estaban guardados, en una sola consulta. */
     List<EnvioPortal> findByTransportistaAndNumeroIn(String transportista, Collection<String> numeros);
 
+    /** El envío que llegó en el último informe: su {@code ultimaVez} es cuándo llegó ese informe. */
+    Optional<EnvioPortal> findTopByTransportistaOrderByUltimaVezDesc(String transportista);
+
     /** Los envíos emitidos desde una fecha, con cualquier decisión. */
     List<EnvioPortal> findByTransportistaAndFechaEmisionAfterOrderByNumero(String transportista, Instant desde);
 

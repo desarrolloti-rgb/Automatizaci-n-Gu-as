@@ -240,9 +240,9 @@ class EnviosExternosServiceTest {
         Guia tercera = guiaDeSamex(311072);
 
         service.asociarDesdeInforme(SAMEX, segunda.getId(), "999900000051", "En Reparto",
-                List.of("311069", "311070"), null, Instant.now());
+                List.of("311069", "311070"), null, false, Instant.now());
         ApiException conflicto = assertThrows(ApiException.class, () -> service.asociarDesdeInforme(SAMEX,
-                tercera.getId(), "999900000051", "En Reparto", List.of("311072"), null, Instant.now()));
+                tercera.getId(), "999900000051", "En Reparto", List.of("311072"), null, false, Instant.now()));
 
         assertEquals(ResultadoEnvio.ASOCIADO, seguimientoDe(segunda).getResultado());
         assertEquals(HttpStatus.CONFLICT, conflicto.getStatus());
@@ -497,7 +497,7 @@ class EnviosExternosServiceTest {
         Guia guia = conPdfDeOtroEnvio(311301);
 
         boolean necesita = cerrar.asociarDesdeInforme(SAMEX, guia.getId(), "999900000042", "Entregada",
-                List.of("311301"), ENTREGA, Instant.now());
+                List.of("311301"), ENTREGA, false, Instant.now());
 
         assertTrue(necesita, "el PDF del envío nuevo se tiene que pedir");
         EnvioExterno seguimiento = seguimientoDe(guia);
@@ -541,7 +541,7 @@ class EnviosExternosServiceTest {
         assertEquals(ResultadoEnvio.CONFLICTO, seguimientoDe(guia).getResultado());
 
         ApiException conflicto = assertThrows(ApiException.class, () -> service.asociarDesdeInforme(SAMEX,
-                guia.getId(), "999900000046", "En Reparto", List.of("311331"), null, Instant.now()));
+                guia.getId(), "999900000046", "En Reparto", List.of("311331"), null, false, Instant.now()));
 
         assertEquals(HttpStatus.CONFLICT, conflicto.getStatus());
         assertEquals("999900000045", seguimientoDe(guia).getNumero());

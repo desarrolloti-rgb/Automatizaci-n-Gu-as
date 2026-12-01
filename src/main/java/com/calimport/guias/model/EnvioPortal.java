@@ -89,7 +89,24 @@ public class EnvioPortal {
 
     private Instant decididoEn;
 
+    /**
+     * Bodega lo confirmó (A-07): la guía se asocia como fijada a mano, porque lo garantizó una persona
+     * y no el folio entre las referencias.
+     */
+    @Column(nullable = false)
+    private boolean confirmadoPorBodega;
+
     protected EnvioPortal() {
+    }
+
+    /** Bodega confirmó que el envío es de las GD con esos folios: se asocia en el informe siguiente. */
+    public void confirmarPorBodega(List<Long> folios, Instant ahora) {
+        decidir(DecisionEnvio.GUIA, null, folios, ahora);
+        this.confirmadoPorBodega = true;
+    }
+
+    public boolean isConfirmadoPorBodega() {
+        return confirmadoPorBodega;
     }
 
     /** Anota la decisión. {@code folios} son los de las GD que la sostienen; vacío si no hay. */

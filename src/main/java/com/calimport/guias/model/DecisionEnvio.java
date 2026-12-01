@@ -22,5 +22,11 @@ public enum DecisionEnvio {
     TRASLADO,
 
     /** El transportista lo recibió en una agencia de otra sucursal, que no usa la app. */
-    OTRA_AGENCIA
+    OTRA_AGENCIA,
+
+    /**
+     * Bodega lo descartó desde "Samex: revisar": no es de ninguna guía de la app, o lo resolvió por
+     * otro lado. No vuelve a la lista ni se clasifica de nuevo; bodega lo puede confirmar después.
+     */
+    DESCARTADO
 }

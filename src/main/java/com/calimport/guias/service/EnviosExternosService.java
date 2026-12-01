@@ -343,11 +343,14 @@ public class EnviosExternosService {
      * entre que se decidió y ahora, bodega pudo cambiarla. Un envío que ya es de otra guía, o una
      * guía que ya tiene otro envío, es un conflicto (409): no se asocia nada.
      *
+     * @param garantizadoPorBodega bodega confirmó el envío (A-07): queda como fijado a mano, así la
+     *     búsqueda por número no le exige el folio entre las referencias.
      * @return si el envío está entregado y falta su PDF: el lector lo baja y lo sube aparte.
      */
     @Transactional
     public boolean asociarDesdeInforme(String transportista, Long guiaId, String numero, String estadoPortal,
-                                       List<String> referencias, Instant fechaEntrega, Instant ahora) {
+                                       List<String> referencias, Instant fechaEntrega, boolean garantizadoPorBodega,
+                                       Instant ahora) {
         Guia guia = guiaRepository.findById(guiaId).orElse(null);
         if (guia == null || guia.getEstado() != EstadoGuia.PENDIENTE
                 || !transportista.equals(guia.getTransportista())) {
@@ -371,6 +374,9 @@ public class EnviosExternosService {
         seguimiento.setResultado(ResultadoEnvio.ASOCIADO);
         seguimiento.setMotivo(null);
         seguimiento.setNumero(numero);
+        if (garantizadoPorBodega) {
+            seguimiento.setFijadoAMano(true);
+        }
         seguimiento.setEstadoPortal(recortar(estadoPortal, 200));
         seguimiento.setReferencias(recortar(String.join(", ", referencias == null ? List.of() : referencias), 500));
         seguimiento.setFechaEntrega(fechaEntrega);

@@ -1,7 +1,7 @@
 # Plan: asociar cada envío de Samex con su guía
 
 Estado: en curso. Aprobado el 2026-12-01; la fase 0 cambió el diseño (ver "Resultado de la fase
-0") y el usuario aprobó el nuevo el mismo día. A-04, A-05, A-06 y A-06b hechas.
+0") y el usuario aprobó el nuevo el mismo día. A-04 a A-07 hechas (con A-06b).
 Fecha: 2026-11-30 · Responsable: TI Calimport
 Plan padre: `integracion-samex.md`. Este plan cambia su D-06 y su fase 4 (ver "Cómo encaja con lo
 que existe").
@@ -539,18 +539,40 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     - [x] "Fijar número" sigue rechazando un número que es de otra guía.
   - **Cómo verificar**: `mvnw test -Dtest=EnviosExternosServiceTest,AsociacionEnviosServiceTest`.
 
-- [ ] **A-07 Lo que ve bodega** · S · Depende de: A-05
-  - **Qué**:
-    - `GET /api/envios-externos` suma los envíos de la ventana que no quedaron en `GUIA`, con su
-      motivo: sin guía, propuesta, y cuántos traslados y de otra agencia se ignoraron.
-    - `POST /api/envios-externos/{numero}/confirmar {guiaId}` y `.../descartar`.
-    - Todo solo para `JEFE_BODEGA`, con su `@PreAuthorize`.
+- [x] **A-07 Lo que ve bodega** · S · Depende de: A-05 · Hecha el 2026-12-01; el contrato lo aprobó
+  el usuario antes de editar.
+  - **Resultado**:
+    - `RevisionEnviosService`, `DecisionEnvio.DESCARTADO`, `V19__envio_confirmado_por_bodega.sql`,
+      `ConfirmarEnvioRequest` y los dos endpoints nuevos en `EnvioExternoController`.
+    - Tests: 11 en `RevisionEnviosServiceTest`, 5 nuevos en `EnvioExternoControllerTest` y 1 en
+      `AsociacionEnviosServiceTest`. Suite completa: 789 tests y 0 fallas.
+    - **Prueba de mutación**: sin dejar fijada la asociación confirmada, o sin validar el folio de
+      bodega, fallan los tests que lo cuidan.
+  - **El contrato** (lo usa A-11):
+    - `GET /api/envios-externos` mantiene `ultimaBusqueda`, `porBuscar` y `envios`, y suma `informe`,
+      con estos campos:
+      - `ultimoInforme`;
+      - `porRevisar`: los `PROPUESTA` y `SIN_GUIA` de los últimos 60 días, los más viejos primero.
+        Cada uno trae `numero`, `fechaEmision`, `agenciaOrigen`, `comunaDestino`, `referencia`,
+        `documentos`, `estadoPortal`, `fechaEntrega`, `decision`, `motivo`, `foliosGd` y
+        `confirmadoPorBodega`;
+      - `traslados` y `deOtraAgencia`.
+    - `POST /api/envios-externos/{numero}/confirmar {folio?}` responde el envío en `GUIA`.
+    - `POST /api/envios-externos/{numero}/descartar` lo responde en `DESCARTADO`.
+    - Errores: 404 si el envío no existe; 409 si no está por revisar; 400 si falta el folio o no
+      puede ser uno.
+  - **Desvío aprobado**: confirmar recibe **un folio, no un `guiaId`**. La GD de una propuesta casi
+    nunca está todavía en la app, y lo que bodega tiene en el papel es el folio. Así se cubren
+    también los `SIN_GUIA`.
+    - Confirmar deja el envío en `GUIA`, y la guía se trae, marca y asocia en el informe siguiente
+      (A-06), como fijada a mano (`asociarDesdeInforme` recibe `garantizadoPorBodega`).
+    - Un `DESCARTADO` se puede volver a confirmar si bodega se arrepiente.
   - **Criterios de aceptación**:
-    - [ ] Un repartidor recibe 403.
-    - [ ] Confirmar una propuesta asocia como lo fijado a mano (`fijado_a_mano`); confirmar dos veces da lo
-      mismo.
-    - [ ] Descartar la saca de la lista y no vuelve en el informe siguiente.
-  - **Cómo verificar**: `mvnw test -Dtest=EnvioExternoControllerTest`.
+    - [x] Un repartidor recibe 403.
+    - [x] Confirmar una propuesta la asocia como fijada a mano (`fijado_a_mano`), en el informe
+      siguiente; confirmar dos veces da lo mismo.
+    - [x] Descartar la saca de la lista y no vuelve en el informe siguiente.
+  - **Cómo verificar**: `mvnw test -Dtest=RevisionEnviosServiceTest,EnvioExternoControllerTest`.
 
 - [ ] **A-08 Documentación del backend** · S · Depende de: A-04 a A-07
   - **Qué**:
@@ -710,3 +732,9 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
   - pregunta 7 con su respuesta por defecto.
 
   Se reescribió un test de la regla vieja (ver A-06b). Suite completa: 772 tests y 0 fallas.
+- 2026-12-01: A-06b commiteada (0bfb86e). A-07 hecha, con el contrato que aprobó el usuario:
+  - confirmar recibe un folio y no un `guiaId`;
+  - estado nuevo `DESCARTADO`;
+  - V19 `confirmado_por_bodega`: lo confirmado se asocia como fijado a mano.
+
+  Suite completa: 789 tests y 0 fallas.

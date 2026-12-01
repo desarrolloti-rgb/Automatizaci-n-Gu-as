@@ -274,7 +274,7 @@ public class AsociacionEnviosService {
 
     private boolean asociarEnLaApp(String transportista, Long guiaId, EnvioPortal envio, Instant ahora) {
         return enviosExternos.asociarDesdeInforme(transportista, guiaId, envio.getNumero(), envio.getEstadoPortal(),
-                envio.documentos(), envio.getFechaEntrega(), ahora);
+                envio.documentos(), envio.getFechaEntrega(), envio.isConfirmadoPorBodega(), ahora);
     }
 
     /**
