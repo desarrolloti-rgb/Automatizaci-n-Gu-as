@@ -173,8 +173,9 @@ public class EnviosExternosService {
                     resultado.envios() == null ? List.of() : resultado.envios());
             envioRepository.save(seguimiento);
 
+            // Un envío con varias guías se pide una sola vez: su PDF es uno.
             if (seguimiento.getResultado() == ResultadoEnvio.ASOCIADO && seguimiento.getFechaEntrega() != null
-                    && seguimiento.getEvidenciaUrl() == null) {
+                    && seguimiento.getEvidenciaUrl() == null && !necesitanEvidencia.contains(seguimiento.getNumero())) {
                 necesitanEvidencia.add(seguimiento.getNumero());
             }
             // La que ya tenía su PDF de antes (de la etapa sombra, en modo registrar) se cierra en
@@ -194,25 +195,73 @@ public class EnviosExternosService {
      */
     @Transactional
     public EvidenciaGuardada guardarEvidencia(String transportista, String numero, byte[] pdf) {
-        EnvioExterno seguimiento = envioRepository.findByTransportistaAndNumero(transportista, numero)
+        // Un envío puede llevar varias guías (D-06): el PDF es uno y sirve para todas.
+        List<EnvioExterno> seguimientos = envioRepository.findByTransportistaAndNumero(transportista, numero).stream()
                 .filter(s -> s.getResultado() == ResultadoEnvio.ASOCIADO)
-                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND,
-                        "No hay una guía asociada al envío " + numero + " de " + transportista));
-        if (seguimiento.getFechaEntrega() == null) {
+                .toList();
+        if (seguimientos.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND,
+                    "No hay una guía asociada al envío " + numero + " de " + transportista);
+        }
+        if (seguimientos.stream().anyMatch(s -> s.getFechaEntrega() == null)) {
             throw new ApiException(HttpStatus.CONFLICT,
                     "El envío " + numero + " de " + transportista + " todavía no está entregado");
         }
-        if (seguimiento.getEvidenciaUrl() == null) {
-            FotoGuardada guardada = almacenamiento.guardarPdf(seguimiento.getGuiaId(), pdf);
-            seguimiento.setEvidenciaUrl(guardada.urlFoto());
-            seguimiento.setEvidenciaHash(guardada.hashFoto());
-            envioRepository.save(seguimiento);
+        EnvioExterno conPdf = seguimientos.stream().filter(s -> s.getEvidenciaUrl() != null).findFirst().orElse(null);
+        String url;
+        String hash;
+        if (conPdf == null) {
+            FotoGuardada guardada = almacenamiento.guardarPdf(seguimientos.get(0).getGuiaId(), pdf);
+            url = guardada.urlFoto();
+            hash = guardada.hashFoto();
+        } else {
+            url = conPdf.getEvidenciaUrl();
+            hash = conPdf.getEvidenciaHash();
         }
-        cerrarSiCorresponde(seguimiento);
-        boolean cerrada = guiaRepository.findById(seguimiento.getGuiaId())
-                .map(g -> g.getEstado() == EstadoGuia.ENTREGADA && seguimiento.getEvidenciaUrl().equals(g.getUrlFoto()))
-                .orElse(false);
-        return new EvidenciaGuardada(seguimiento.getEvidenciaUrl(), seguimiento.getEvidenciaHash(), cerrada);
+        boolean cerradas = true;
+        for (EnvioExterno seguimiento : seguimientos) {
+            if (seguimiento.getEvidenciaUrl() == null) {
+                seguimiento.setEvidenciaUrl(url);
+                seguimiento.setEvidenciaHash(hash);
+                envioRepository.save(seguimiento);
+            }
+            cerrarSiCorresponde(seguimiento);
+            String suya = seguimiento.getEvidenciaUrl();
+            cerradas &= guiaRepository.findById(seguimiento.getGuiaId())
+                    .map(g -> g.getEstado() == EstadoGuia.ENTREGADA && suya.equals(g.getUrlFoto()))
+                    .orElse(false);
+        }
+        return new EvidenciaGuardada(url, hash, cerradas);
+    }
+
+    /**
+     * Las guías que ya son dueñas de ese envío, sin contar a {@code guiaId}: las asociadas a él o a
+     * las que bodega se lo fijó. Una búsqueda sin resolver conserva el último número que vio, pero eso
+     * no la hace dueña.
+     */
+    private List<EnvioExterno> duenasDelEnvio(String transportista, String numero, Long guiaId) {
+        return envioRepository.findByTransportistaAndNumero(transportista, numero).stream()
+                .filter(otro -> !otro.getGuiaId().equals(guiaId))
+                .filter(otro -> otro.getResultado() == ResultadoEnvio.ASOCIADO || otro.isFijadoAMano())
+                .toList();
+    }
+
+    /**
+     * Por qué el envío no puede ser también de esta guía, o null si puede. Un envío puede llevar varias
+     * guías (D-06 del plan asociacion-envios-samex), pero solo si sus referencias nombran el folio de
+     * esta y el de cada una de las que ya lo tienen. Si no, es el envío de otra guía, y su PDF cerraría
+     * esta.
+     */
+    private String motivoParaNoCompartir(String transportista, String numero, Long guiaId, Long folio,
+                                         List<String> referencias) {
+        List<EnvioExterno> duenas = duenasDelEnvio(transportista, numero, guiaId);
+        if (duenas.isEmpty()) {
+            return null;
+        }
+        boolean lasNombra = tieneElFolio(referencias, folio)
+                && duenas.stream().allMatch(otra -> tieneElFolio(referencias, otra.getFolio()));
+        return lasNombra ? null : "El envío " + numero + " de " + transportista + " ya es de la guía folio "
+                + duenas.stream().map(o -> String.valueOf(o.getFolio())).collect(Collectors.joining(", "));
     }
 
     /**
@@ -248,11 +297,12 @@ public class EnviosExternosService {
         if (!limpio.matches("[A-Za-z0-9-]{1,30}")) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "El número de envío solo puede tener letras, dígitos y guion");
         }
-        Optional<EnvioExterno> deOtra = envioRepository.findByTransportistaAndNumero(transportista, limpio)
-                .filter(otro -> !otro.getGuiaId().equals(guiaId));
-        if (deOtra.isPresent()) {
+        // Bodega no puede darle a esta guía un envío que ya es de otra: el que comparten varias guías lo
+        // decide el informe, porque sus referencias las nombran a todas.
+        List<EnvioExterno> deOtra = duenasDelEnvio(transportista, limpio, guiaId);
+        if (!deOtra.isEmpty()) {
             throw new ApiException(HttpStatus.CONFLICT,
-                    "El envío " + limpio + " ya es de la guía folio " + deOtra.get().getFolio());
+                    "El envío " + limpio + " ya es de la guía folio " + deOtra.get(0).getFolio());
         }
         if (anterior != null && !anterior.equals(limpio)) {
             noVolverAAsociarSolo(transportista, anterior, "cambió", guia.getFolio());
@@ -303,11 +353,9 @@ public class EnviosExternosService {
                 || !transportista.equals(guia.getTransportista())) {
             return false;
         }
-        Optional<EnvioExterno> deOtra = envioRepository.findByTransportistaAndNumero(transportista, numero)
-                .filter(otro -> !otro.getGuiaId().equals(guiaId));
-        if (deOtra.isPresent()) {
-            throw new ApiException(HttpStatus.CONFLICT, "El envío " + numero + " de " + transportista
-                    + " ya es de la guía folio " + deOtra.get().getFolio());
+        String noSeComparte = motivoParaNoCompartir(transportista, numero, guiaId, guia.getFolio(), referencias);
+        if (noSeComparte != null) {
+            throw new ApiException(HttpStatus.CONFLICT, noSeComparte);
         }
         EnvioExterno seguimiento = envioRepository.findByGuiaId(guiaId)
                 .orElseGet(() -> new EnvioExterno(guiaId, transportista, guia.getFolio(), ahora));
@@ -456,11 +504,9 @@ public class EnviosExternosService {
                     + String.join(", ", referencias) + ")");
             return;
         }
-        Optional<EnvioExterno> deOtra = envioRepository.findByTransportistaAndNumero(transportista, numero)
-                .filter(otro -> !otro.getGuiaId().equals(seguimiento.getGuiaId()));
-        if (deOtra.isPresent()) {
-            noAsociado(seguimiento, ResultadoEnvio.CONFLICTO, "El envío " + numero + " de " + transportista
-                    + " ya es de la guía folio " + deOtra.get().getFolio());
+        String noSeComparte = motivoParaNoCompartir(transportista, numero, seguimiento.getGuiaId(), folio, referencias);
+        if (noSeComparte != null) {
+            noAsociado(seguimiento, ResultadoEnvio.CONFLICTO, noSeComparte);
             return;
         }
 

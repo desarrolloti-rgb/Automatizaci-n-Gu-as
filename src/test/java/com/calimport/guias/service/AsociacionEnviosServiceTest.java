@@ -364,12 +364,14 @@ class AsociacionEnviosServiceTest {
     }
 
     @Test
-    void siElEnvioYaEsDeOtraGuiaNoSeTraeLaGd() {
+    void siElEnvioYaEsDeOtraGuiaQueNoNombraNoSeTraeLaGd() {
         // R-05: traerla la dejaría en la app pendiente y sin marcar, como una guía más para repartir.
+        // Bodega le fijó el envío a otra guía, cuyo folio el envío no nombra.
         Guia otra = guiaSamexEnLaApp(46999, 311999, EMISION);
         EnvioExterno suyo = new EnvioExterno(otra.getId(), SAMEX, 311999L, EMISION);
         suyo.setNumero(NUMERO);
-        suyo.setResultado(ResultadoEnvio.CONFLICTO);
+        suyo.setResultado(ResultadoEnvio.ASOCIADO);
+        suyo.setFijadoAMano(true);
         envioExternoRepository.saveAndFlush(suyo);
         envioGuia(NUMERO, 312075L);
         sapDevuelve(gd(46310, 312075, null));
@@ -383,15 +385,90 @@ class AsociacionEnviosServiceTest {
     }
 
     @Test
-    void unEnvioConDosGuiasQuedaPropuestaHastaA06b() {
-        envioGuia(NUMERO, 311903L, 311904L);
+    void unSeguimientoSinResolverDeOtraGuiaNoImpideAsociar() {
+        // Lo que dejó una búsqueda en conflicto es lo último que se vio, no una asociación.
+        Guia otra = guiaSamexEnLaApp(46999, 311999, EMISION);
+        EnvioExterno suyo = new EnvioExterno(otra.getId(), SAMEX, 311999L, EMISION);
+        suyo.setNumero(NUMERO);
+        suyo.setResultado(ResultadoEnvio.CONFLICTO);
+        envioExternoRepository.saveAndFlush(suyo);
+        envioGuia(NUMERO, 312075L);
+        sapDevuelve(gd(46310, 312075, null));
 
         Asociacion asociacion = asociar(AHORA, NUMERO);
 
-        assertEquals(1, asociacion.aPropuesta());
+        assertEquals(1, asociacion.asociadas());
+        assertEquals(NUMERO, envioExternoRepository.findByGuiaId(guiaDe(46310).getId()).orElseThrow().getNumero());
+    }
+
+    // --- un envío con varias guías (A-06b) ---
+
+    @Test
+    void unEnvioConDosGuiasTraeYAsociaLasDos() {
+        envioGuia(NUMERO, 311903L, 311904L);
+        sapDevuelve(gd(46320, 311903, null), gd(46321, 311904, null));
+
+        Asociacion asociacion = asociar(AHORA, NUMERO);
+
+        assertEquals(new Asociacion(true, 2, 2, 0, List.of()), asociacion);
+        for (int docEntry : List.of(46320, 46321)) {
+            Guia guia = guiaDe(docEntry);
+            assertEquals(SAMEX, guia.getTransportista());
+            assertEquals(EMISION, guia.getFechaRecepcionRepartidor());
+            EnvioExterno seguimiento = envioExternoRepository.findByGuiaId(guia.getId()).orElseThrow();
+            assertEquals(ResultadoEnvio.ASOCIADO, seguimiento.getResultado());
+            assertEquals(NUMERO, seguimiento.getNumero());
+        }
+        assertEquals(DecisionEnvio.GUIA, envio(NUMERO).getDecision());
+    }
+
+    @Test
+    void siUnaDeLasGuiasNoSePuedeElEnvioQuedaEnteroEnPropuesta() {
+        // Nada a medias: la otra guía tampoco se trae ni se marca.
+        Guia conRepartidor = new Guia(46321, 311904L, "Cliente del Sur", "Colon 100, Talcahuano");
+        conRepartidor.setRepartidorId(5);
+        guiaRepository.saveAndFlush(conRepartidor);
+        envioGuia(NUMERO, 311903L, 311904L);
+        sapDevuelve(gd(46320, 311903, null), gd(46321, 311904, null));
+
+        Asociacion asociacion = asociar(AHORA, NUMERO);
+
+        assertEquals(new Asociacion(true, 0, 0, 1, List.of()), asociacion);
+        assertTrue(guiaRepository.findByDocEntry(46320).isEmpty());
+        assertEquals(5, guiaDe(46321).getRepartidorId());
         assertEquals(DecisionEnvio.PROPUESTA, envio(NUMERO).getDecision());
-        assertTrue(envio(NUMERO).getMotivo().contains("2 guías"), envio(NUMERO).getMotivo());
-        verify(sapClient, never()).fetchGuiasPorFolio(any(), anyBoolean());
+        assertTrue(envio(NUMERO).getMotivo().contains("311904"), envio(NUMERO).getMotivo());
+    }
+
+    // --- pregunta 7: una guía de la app que alguien movió en SAP (revisión P-02) ---
+
+    @Test
+    void unaGuiaSinDuenoQueOtroMovioEnSapNoSeMarca() {
+        // La app no la tiene asignada y SAP ya sabe todo lo de la app (sincronizada): la E es de otro.
+        guiaRepository.saveAndFlush(new Guia(46310, 312075L, "Cliente del Sur", "Colon 100, Talcahuano"));
+        envioGuia(NUMERO, 312075L);
+        sapDevuelve(gd(46310, 312075, "E"));
+
+        asociar(AHORA, NUMERO);
+
+        assertNull(guiaDe(46310).getTransportista());
+        assertEquals(DecisionEnvio.PROPUESTA, envio(NUMERO).getDecision());
+        assertTrue(envio(NUMERO).getMotivo().contains("U_EstadoLog = E"), envio(NUMERO).getMotivo());
+    }
+
+    @Test
+    void siSapTodaviaNoSabeLoUltimoDeLaAppNoSeLeCree() {
+        // Bodega la desmarcó y el aviso a SAP (P) todavía no sale: la T que queda allá es de la app.
+        Guia guia = new Guia(46310, 312075L, "Cliente del Sur", "Colon 100, Talcahuano");
+        guia.setSincronizada(false);
+        guiaRepository.saveAndFlush(guia);
+        envioGuia(NUMERO, 312075L);
+        sapDevuelve(gd(46310, 312075, "T"));
+
+        Asociacion asociacion = asociar(AHORA, NUMERO);
+
+        assertEquals(1, asociacion.asociadas());
+        assertEquals(SAMEX, guiaDe(46310).getTransportista());
     }
 
     // --- cuando algo cambia entre medio, o falla ---

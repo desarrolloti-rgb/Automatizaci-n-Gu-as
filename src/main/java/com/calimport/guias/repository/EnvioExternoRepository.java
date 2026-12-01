@@ -18,8 +18,11 @@ public interface EnvioExternoRepository extends JpaRepository<EnvioExterno, Long
 
     List<EnvioExterno> findByTransportista(String transportista);
 
-    /** El seguimiento que ya tiene ese número de envío: un envío no puede quedar en dos guías. */
-    Optional<EnvioExterno> findByTransportistaAndNumero(String transportista, String numero);
+    /**
+     * Los seguimientos con ese número de envío. Puede haber más de uno: un envío puede llevar varias
+     * guías (V18), y una búsqueda sin resolver conserva el último número que vio.
+     */
+    List<EnvioExterno> findByTransportistaAndNumero(String transportista, String numero);
 
     /** Los seguimientos de los envíos de un informe, en una sola consulta. */
     List<EnvioExterno> findByTransportistaAndNumeroIn(String transportista, Collection<String> numeros);

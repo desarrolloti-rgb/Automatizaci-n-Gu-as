@@ -42,8 +42,9 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>Lo que no se puede asociar sin pisar algo pasa a {@link DecisionEnvio#PROPUESTA} con el motivo,
  * para que lo vea bodega: la guía la lleva un repartidor u otro transportista, ya se resolvió, ya
- * tiene otro envío, o en SAP la tomó alguien sin pasar por la app. Un envío con más de una guía
- * también, hasta A-06b. Si SAP no responde, no lanza: se intenta en el informe siguiente.
+ * tiene otro envío, o en SAP la tomó alguien sin pasar por la app. Un envío con varias guías se asocia
+ * entero, o va entero a propuesta (A-06b). Si SAP no responde, no lanza: se intenta en el informe
+ * siguiente.
  */
 @Service
 public class AsociacionEnviosService {
@@ -133,26 +134,21 @@ public class AsociacionEnviosService {
             }
         }
 
+        // Un envío está resuelto cuando todos sus folios tienen su guía asociada a él. Que otra guía
+        // tenga el número no alcanza: puede ser una que el envío no nombra (bodega se lo fijó), y
+        // entonces la GD del envío tiene que ir a propuesta, no quedar ignorada.
         List<EnvioPortal> porAsociar = ventana.stream()
-                .filter(e -> e.getDecision() == DecisionEnvio.GUIA && !asociados.containsKey(e.getNumero()))
+                .filter(e -> e.getDecision() == DecisionEnvio.GUIA)
+                .filter(e -> !asociados.getOrDefault(e.getNumero(), List.of()).stream()
+                        .map(EnvioExterno::getFolio).toList().containsAll(e.foliosGd()))
                 .toList();
         Resultado resultado = new Resultado();
-        List<EnvioPortal> deUnaGuia = new ArrayList<>();
-        for (EnvioPortal envio : porAsociar) {
-            if (envio.foliosGd().size() == 1) {
-                deUnaGuia.add(envio);
-            } else {
-                resultado.aPropuesta(envio, "el envío lleva " + envio.foliosGd().size()
-                        + " guías: todavía se asocian a mano (A-06b)", ahora);
-            }
-        }
-        if (!deUnaGuia.isEmpty()) {
-            Map<Long, List<JsonNode>> gds = buscarEnSap(transportista, deUnaGuia);
+        if (!porAsociar.isEmpty()) {
+            Map<Long, List<JsonNode>> gds = buscarEnSap(transportista, porAsociar);
             if (gds != null) {
-                for (EnvioPortal envio : deUnaGuia) {
+                for (EnvioPortal envio : porAsociar) {
                     try {
-                        asociarUno(transportista, envio, gds.getOrDefault(envio.foliosGd().get(0), List.of()),
-                                ahora, resultado, necesitan);
+                        asociarEnvio(transportista, envio, gds, ahora, resultado, necesitan);
                     } catch (RuntimeException e) {
                         anotarError(transportista, envio, e);
                     }
@@ -189,60 +185,91 @@ public class AsociacionEnviosService {
         }
     }
 
-    private void asociarUno(String transportista, EnvioPortal envio, List<JsonNode> filas, Instant ahora,
-                            Resultado resultado, Set<String> necesitan) {
-        long folio = envio.foliosGd().get(0);
-        if (filas.size() != 1) {
-            resultado.aPropuesta(envio, "SAP ya no tiene una sola GD con el folio " + folio, ahora);
+    /** Una GD del envío ya revisada: su fila de SAP y su guía en la app, si ya está. */
+    private record Revisada(long folio, JsonNode fila, Guia guia) {
+    }
+
+    /**
+     * Asocia el envío entero: todas sus guías o ninguna (A-06b). Primero revisa cada GD sin tocar nada,
+     * y solo si todas se pueden las trae, las marca y las asocia. Si alguna no se puede, el envío entero
+     * va a propuesta y ninguna se trae ni se marca.
+     *
+     * <p>Lo único que puede dejar una a medias es un cambio entre la revisión y la marca (bodega la tomó
+     * justo entonces): ese envío va a propuesta con el motivo, y bodega ve lo que quedó.
+     */
+    private void asociarEnvio(String transportista, EnvioPortal envio, Map<Long, List<JsonNode>> gds,
+                              Instant ahora, Resultado resultado, Set<String> necesitan) {
+        // Si el envío ya es de una guía que no nombra, no se trae nada: la GD quedaría en la app
+        // pendiente y sin marcar, como una guía más para repartir (revisión R-05).
+        String ajena = duenaQueNoNombra(transportista, envio);
+        if (ajena != null) {
+            resultado.aPropuesta(envio, ajena, ahora);
             return;
         }
-        JsonNode fila = filas.get(0);
-        int docEntry = fila.get("DocEntry").asInt();
-        // Si el envío ya es de otra guía, no se trae la GD: quedaría en la app pendiente y sin marcar,
-        // como una guía más para repartir (revisión R-05).
-        Optional<EnvioExterno> deOtra = envioExternoRepository.findByTransportistaAndNumero(transportista,
-                envio.getNumero());
-        if (deOtra.isPresent()) {
-            Guia suya = guiaRepository.findById(deOtra.get().getGuiaId()).orElse(null);
-            if (suya == null || suya.getDocEntry() != docEntry) {
-                resultado.aPropuesta(envio, "el envío ya es de la guía folio " + deOtra.get().getFolio(), ahora);
+        List<Revisada> revisadas = new ArrayList<>();
+        for (Long folio : envio.foliosGd()) {
+            List<JsonNode> filas = gds.getOrDefault(folio, List.of());
+            if (filas.size() != 1) {
+                resultado.aPropuesta(envio, "SAP ya no tiene una sola GD con el folio " + folio, ahora);
                 return;
             }
-        }
-        Guia guia = guiaRepository.findByDocEntry(docEntry).orElse(null);
-        if (guia == null) {
-            // No está en la app, pero en SAP alguien la movió (T, E o R): se despachó por otro lado.
-            String estadoLog = texto(fila, "U_EstadoLog");
-            if (!estadoLog.isEmpty() && !"P".equals(estadoLog)) {
-                resultado.aPropuesta(envio, "en SAP la GD folio " + folio + " tiene U_EstadoLog = " + estadoLog
-                        + ": la tomó alguien sin pasar por la app", ahora);
+            JsonNode fila = filas.get(0);
+            Guia guia = guiaRepository.findByDocEntry(fila.get("DocEntry").asInt()).orElse(null);
+            String motivo = guia == null ? motivoParaNoTraer(fila, folio)
+                    : motivoParaNoTocar(guia, transportista, envio.getNumero(), fila);
+            if (motivo != null) {
+                resultado.aPropuesta(envio, motivo, ahora);
                 return;
             }
-            guia = guiaSyncService.importarSinFiltros(fila);
-            if (guia == null) {
-                resultado.aPropuesta(envio, "la GD folio " + folio + " no se pudo traer de SAP", ahora);
-                return;
-            }
-            resultado.importadas++;
+            revisadas.add(new Revisada(folio, fila, guia));
         }
 
-        String motivo = motivoParaNoTocar(guia, transportista, envio.getNumero());
-        if (motivo != null) {
-            resultado.aPropuesta(envio, motivo, ahora);
-            return;
-        }
-        try {
-            if (guia.getTransportista() == null) {
-                guiaService.marcarPorEnvioExterno(guia.getId(), transportista, envio.getFechaEmision());
+        for (Revisada revisada : revisadas) {
+            Guia guia = revisada.guia();
+            if (guia == null) {
+                guia = guiaSyncService.importarSinFiltros(revisada.fila());
+                if (guia == null) {
+                    resultado.aPropuesta(envio, "la GD folio " + revisada.folio() + " no se pudo traer de SAP", ahora);
+                    return;
+                }
+                resultado.importadas++;
             }
-            if (asociarEnLaApp(transportista, guia.getId(), envio, ahora)) {
-                necesitan.add(envio.getNumero());
+            try {
+                if (guia.getTransportista() == null) {
+                    guiaService.marcarPorEnvioExterno(guia.getId(), transportista, envio.getFechaEmision());
+                }
+                if (asociarEnLaApp(transportista, guia.getId(), envio, ahora)) {
+                    necesitan.add(envio.getNumero());
+                }
+                resultado.asociadas++;
+            } catch (ApiException conflicto) {
+                // Cambió algo entre la revisión y ahora (bodega la asignó, otro envío la tomó).
+                resultado.aPropuesta(envio, conflicto.getMessage(), ahora);
+                return;
             }
-            resultado.asociadas++;
-        } catch (ApiException conflicto) {
-            // Cambió algo entre la revisión y ahora (bodega la asignó, otro envío la tomó).
-            resultado.aPropuesta(envio, conflicto.getMessage(), ahora);
         }
+    }
+
+    /**
+     * La guía que ya es dueña del envío (asociada, o fijada por bodega) aunque el envío no nombre su
+     * folio, como motivo; null si no hay. Una búsqueda sin resolver no la hace dueña.
+     */
+    private String duenaQueNoNombra(String transportista, EnvioPortal envio) {
+        List<Long> nombrados = ClasificadorEnvios.foliosCandidatos(envio.documentos());
+        return envioExternoRepository.findByTransportistaAndNumero(transportista, envio.getNumero()).stream()
+                .filter(s -> s.getResultado() == ResultadoEnvio.ASOCIADO || s.isFijadoAMano())
+                .filter(s -> !nombrados.contains(s.getFolio()))
+                .findFirst()
+                .map(s -> "el envío ya es de la guía folio " + s.getFolio() + ", que el envío no nombra")
+                .orElse(null);
+    }
+
+    /** Una GD que no está en la app y que en SAP alguien movió (T, E o R): se despachó por otro lado. */
+    private static String motivoParaNoTraer(JsonNode fila, long folio) {
+        String estadoLog = texto(fila, "U_EstadoLog");
+        return estadoLog.isEmpty() || "P".equals(estadoLog) ? null
+                : "en SAP la GD folio " + folio + " tiene U_EstadoLog = " + estadoLog
+                        + ": la tomó alguien sin pasar por la app";
     }
 
     private boolean asociarEnLaApp(String transportista, Long guiaId, EnvioPortal envio, Instant ahora) {
@@ -254,7 +281,7 @@ public class AsociacionEnviosService {
      * Por qué no se marca ni se asocia esta guía, o null si se puede. Lo que bodega decidió en la
      * app no lo pisa el informe.
      */
-    private String motivoParaNoTocar(Guia guia, String transportista, String numero) {
+    private String motivoParaNoTocar(Guia guia, String transportista, String numero, JsonNode fila) {
         String folio = "la guía folio " + guia.getFolio();
         if (guia.getEstado() != EstadoGuia.PENDIENTE) {
             return folio + " ya está " + guia.getEstado() + " en la app";
@@ -265,12 +292,20 @@ public class AsociacionEnviosService {
         if (guia.getTransportista() != null && !transportista.equals(guia.getTransportista())) {
             return folio + " va por " + guia.getTransportista();
         }
+        // Pregunta 7 del plan (revisión P-02): una guía que en la app nadie lleva, y que en SAP alguien
+        // movió, se despachó por otro lado. Solo si SAP ya sabe todo lo de la app (sincronizada): si no,
+        // lo que dice SAP puede ser lo último que la app le mandó.
+        String estadoLog = texto(fila, "U_EstadoLog");
+        if (guia.getTransportista() == null && guia.isSincronizada()
+                && !estadoLog.isEmpty() && !"P".equals(estadoLog)) {
+            return "en SAP la GD folio " + guia.getFolio() + " tiene U_EstadoLog = " + estadoLog
+                    + " sin que la app lo sepa";
+        }
         Optional<EnvioExterno> seguimiento = envioExternoRepository.findByGuiaId(guia.getId());
         if (seguimiento.isPresent() && seguimiento.get().getResultado() == ResultadoEnvio.ASOCIADO
                 && seguimiento.get().getNumero() != null && !numero.equals(seguimiento.get().getNumero())) {
             return folio + " ya tiene el envío " + seguimiento.get().getNumero();
         }
-        // Que el envío ya sea de otra guía se revisa antes de traer la GD (asociarUno).
         return null;
     }
 

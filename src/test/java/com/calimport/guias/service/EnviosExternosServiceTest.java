@@ -164,7 +164,10 @@ class EnviosExternosServiceTest {
     }
 
     @Test
-    void unEnvioQueYaEsDeOtraGuiaEsConflicto() {
+    void unEnvioConLosFoliosDeDosGuiasEsDeLasDos() {
+        // Antes era conflicto ("un envío es una guía"). En noviembre de 2026, 2 de 68 envíos de Samex
+        // llevaban dos GD (D-06 del plan asociacion-envios-samex): si sus referencias nombran a las
+        // dos, es de las dos.
         Guia primera = guiaDeSamex(311061);
         Guia segunda = guiaDeSamex(311062);
         registrar(primera, envio("999900000004", null, "311061", "311062"));
@@ -172,10 +175,77 @@ class EnviosExternosServiceTest {
         registrar(segunda, envio("999900000004", null, "311061", "311062"));
 
         assertEquals(ResultadoEnvio.ASOCIADO, seguimientoDe(primera).getResultado());
+        assertEquals(ResultadoEnvio.ASOCIADO, seguimientoDe(segunda).getResultado());
+        assertEquals("999900000004", seguimientoDe(segunda).getNumero());
+    }
+
+    @Test
+    void unEnvioDeOtraGuiaQueNoLaNombraEsConflicto() {
+        // Bodega le fijó el envío a la primera, aunque no nombra su folio: compartirlo cerraría la
+        // segunda con un PDF que puede ser de otra cosa.
+        Guia primera = guiaDeSamex(311063);
+        service.fijarNumero(primera.getId(), "999900000048");
+        Guia segunda = guiaDeSamex(311064);
+
+        registrar(segunda, envio("999900000048", null, "311064"));
+
         EnvioExterno seguimiento = seguimientoDe(segunda);
         assertEquals(ResultadoEnvio.CONFLICTO, seguimiento.getResultado());
-        assertNull(seguimiento.getNumero());
-        assertTrue(seguimiento.getMotivo().contains("311061"), seguimiento.getMotivo());
+        assertTrue(seguimiento.getMotivo().contains("311063"), seguimiento.getMotivo());
+    }
+
+    @Test
+    void unSeguimientoSinResolverDeOtraGuiaNoEsDuenoDelEnvio() {
+        // Lo que dejó una búsqueda en conflicto es lo último que se vio, no una asociación.
+        Guia primera = guiaDeSamex(311065);
+        registrar(primera, envio("999900000049", null, "otra cosa"));
+        assertEquals(ResultadoEnvio.CONFLICTO, seguimientoDe(primera).getResultado());
+        Guia segunda = guiaDeSamex(311066);
+
+        registrar(segunda, envio("999900000049", null, "311066"));
+
+        assertEquals(ResultadoEnvio.ASOCIADO, seguimientoDe(segunda).getResultado());
+    }
+
+    @Test
+    void elPdfDeUnEnvioConDosGuiasLasCierraALasDos() {
+        EnviosExternosService cerrar = conModo("cerrar");
+        Guia primera = guiaDeSamex(311067);
+        Guia segunda = guiaDeSamex(311068);
+        List<String> necesitan = cerrar.registrar(SAMEX, List.of(
+                new ResultadoBusqueda(primera.getId(), primera.getFolio(),
+                        List.of(envio("999900000050", ENTREGA, "311067", "311068"))),
+                new ResultadoBusqueda(segunda.getId(), segunda.getFolio(),
+                        List.of(envio("999900000050", ENTREGA, "311067", "311068")))));
+        // El mismo PDF no se pide dos veces.
+        assertEquals(List.of("999900000050"), necesitan);
+
+        EvidenciaGuardada guardada = cerrar.guardarEvidencia(SAMEX, "999900000050", PDF);
+
+        assertTrue(guardada.guiaCerrada());
+        for (Guia guia : List.of(primera, segunda)) {
+            Guia cerrada = guiaRepository.findById(guia.getId()).orElseThrow();
+            assertEquals(EstadoGuia.ENTREGADA, cerrada.getEstado());
+            assertEquals(ENTREGA, cerrada.getFechaEntrega());
+            assertEquals(guardada.evidenciaUrl(), cerrada.getUrlFoto());
+            assertEquals(guardada.evidenciaHash(), cerrada.getHashFoto());
+        }
+    }
+
+    @Test
+    void elInformeAsociaUnaSegundaGuiaAlMismoEnvioSoloSiLasNombraALasDos() {
+        Guia primera = guiaDeSamex(311069);
+        registrar(primera, envio("999900000051", null, "311069", "311070"));
+        Guia segunda = guiaDeSamex(311070);
+        Guia tercera = guiaDeSamex(311072);
+
+        service.asociarDesdeInforme(SAMEX, segunda.getId(), "999900000051", "En Reparto",
+                List.of("311069", "311070"), null, Instant.now());
+        ApiException conflicto = assertThrows(ApiException.class, () -> service.asociarDesdeInforme(SAMEX,
+                tercera.getId(), "999900000051", "En Reparto", List.of("311072"), null, Instant.now()));
+
+        assertEquals(ResultadoEnvio.ASOCIADO, seguimientoDe(segunda).getResultado());
+        assertEquals(HttpStatus.CONFLICT, conflicto.getStatus());
     }
 
     @Test

@@ -1,7 +1,7 @@
 # Plan: asociar cada envío de Samex con su guía
 
 Estado: en curso. Aprobado el 2026-12-01; la fase 0 cambió el diseño (ver "Resultado de la fase
-0") y el usuario aprobó el nuevo el mismo día. A-04, A-05 y A-06 hechas.
+0") y el usuario aprobó el nuevo el mismo día. A-04, A-05, A-06 y A-06b hechas.
 Fecha: 2026-11-30 · Responsable: TI Calimport
 Plan padre: `integracion-samex.md`. Este plan cambia su D-06 y su fase 4 (ver "Cómo encaja con lo
 que existe").
@@ -318,7 +318,7 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
    *Por defecto: no se recalcula; bodega usa "Fijar número".*
 7. **¿Una guía que ya está en la app, y que alguien dejó en E o R en SAP sin pasar por ella, se
    toca?** D-03 dice que no, pero hoy `U_EstadoLog` solo se revisa en las GD que no están en la app.
-   *Por defecto: se aplica la misma regla, en A-06b.*
+   *Por defecto: se aplica la misma regla, solo si la guía está sincronizada (hecho en A-06b).*
 8. **¿El detalle del envío en el portal muestra el folio entre sus referencias?** La búsqueda por
    número (`registrar`) lo exige. Si no lo muestra, deja en `CONFLICTO` lo que el informe asoció.
    *Por defecto: A-10 lo comprueba en seco contra el portal real.*
@@ -494,15 +494,36 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     - [x] Una guía con repartidor no cambia, y el envío queda en `PROPUESTA` con el motivo.
     - [x] Una guía ENTREGADA o RECHAZADA, o una GD con `U_EstadoLog` T, E o R escrito por otro, no
       se toca.
-    - [ ] Con `cerrar`, un envío de dos guías con PDF cierra las dos, con el mismo PDF y la hora de
+    - [x] (A-06b) Con `cerrar`, un envío de dos guías con PDF cierra las dos, con el mismo PDF y la hora de
       Samex.
     - [x] Con `GUIAS_SAMEX_IMPORTAR=false`, nada de lo anterior pasa, pero el resultado queda
       anotado.
   - **Cómo verificar**:
     `mvnw test -Dtest=AsociacionEnviosServiceTest,EnviosExternosServiceTest,GuiaServiceTest`.
 
-- [ ] **A-06b Un envío con varias guías** · S · Depende de: A-06
-  - **Qué**:
+- [x] **A-06b Un envío con varias guías** · S · Depende de: A-06 · Hecha el 2026-12-01.
+  - **Resultado**:
+    - `V18__envio_externo_de_varias_guias.sql`; `findByTransportistaAndNumero` devuelve una lista.
+    - En `EnviosExternosService`, `motivoParaNoCompartir` y `duenasDelEnvio`, que usan `aplicar`,
+      `asociarDesdeInforme` y `fijarNumero`. `guardarEvidencia` deja un mismo PDF para todas.
+    - En `AsociacionEnviosService.asociarEnvio`, el envío entero o nada.
+    - Tests: 5 nuevos en `EnviosExternosServiceTest` y 5 en `AsociacionEnviosServiceTest` (uno
+      reemplaza al de "propuesta hasta A-06b"). Suite completa: 772 tests y 0 fallas.
+    - **Prueba de mutación**: desactivando compartir solo si nombra a todas, el envío entero o nada
+      y la pregunta 7, fallan los tests que los cuidan.
+  - **La regla del envío compartido**: un envío es de varias guías solo si sus referencias nombran
+    el folio de esta guía y el de cada una de sus **dueñas** (asociadas, o fijadas por bodega). Una
+    búsqueda sin resolver conserva el último número que vio, pero no la hace dueña. Antes, por la
+    restricción única, bloqueaba a cualquier otra guía.
+  - **Test reescrito**: `unEnvioQueYaEsDeOtraGuiaEsConflicto` fijaba la regla vieja (un envío que
+    nombra dos folios era conflicto para la segunda). Ahora es `unEnvioConLosFoliosDeDosGuiasEsDeLasDos`,
+    y el conflicto que queda (otra guía que el envío no nombra) tiene su propio test.
+  - **Envío entero o nada**: primero se revisan todas sus GD; si una no se puede, el envío va a
+    propuesta y ninguna se trae ni se marca. Un envío queda resuelto cuando todos sus folios tienen
+    su guía asociada a él; que otra guía tenga el número no alcanza.
+  - **Pregunta 7**: hecha con su respuesta por defecto. Solo se aplica si la guía está sincronizada:
+    si no, lo que dice SAP puede ser lo último que la app le mandó.
+  - **Qué** (lo planificado):
     - Migración `V18`: `uq_envio_externo_numero` pasa a un índice no único (D-06).
     - `EnvioExternoRepository.findByTransportistaAndNumero` devuelve una lista. `aplicar`,
       `fijarNumero` y `asociarDesdeInforme` aceptan otra guía con el mismo número solo si su propio
@@ -513,9 +534,9 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     - Pregunta 7 (revisión P-02): una guía que ya está en la app, pendiente y sin dueño, cuya GD
       alguien dejó en E o R en SAP, tampoco se marca: va a propuesta, como la que no está en la app.
   - **Criterios de aceptación**:
-    - [ ] Un envío con dos guías las asocia a las dos, y con `cerrar` y el PDF las cierra a las dos,
+    - [x] Un envío con dos guías las asocia a las dos, y con `cerrar` y el PDF las cierra a las dos,
       con el mismo PDF y la hora de Samex.
-    - [ ] "Fijar número" sigue rechazando un número que es de otra guía.
+    - [x] "Fijar número" sigue rechazando un número que es de otra guía.
   - **Cómo verificar**: `mvnw test -Dtest=EnviosExternosServiceTest,AsociacionEnviosServiceTest`.
 
 - [ ] **A-07 Lo que ve bodega** · S · Depende de: A-05
@@ -681,3 +702,11 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     - Las preguntas 6 a 8 son nuevas.
     - Los tests de servicio siguen siendo transaccionales de punta a punta: no ejercitan los límites
       de transacción reales (R-08).
+- 2026-12-01: A-04 a A-06 commiteados en `feat/asociacion-envios-samex` (0c8f475), sobre el arreglo
+  `fix/sync-guias-cerradas`. A-06b hecha:
+  - un envío se comparte solo si sus referencias nombran a todas sus guías dueñas;
+  - se asocia entero o va entero a propuesta;
+  - un mismo PDF para todas sus guías;
+  - pregunta 7 con su respuesta por defecto.
+
+  Se reescribió un test de la regla vieja (ver A-06b). Suite completa: 772 tests y 0 fallas.
