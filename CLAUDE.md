@@ -93,7 +93,9 @@ el jefe de bodega; vacío, apagada) y `SESION_COMUN_DIAS` (30).
 
 Transportistas externos (opcionales; ver "Guías de un transportista externo"): `GUIAS_TRANSPORTISTAS`
 (`SAMEX`), `GUIAS_INTEGRACIONES_AUDIENCIA` y `GUIAS_INTEGRACIONES_CUENTAS` (vacías,
-`/api/integraciones` rechaza todo) y `GUIAS_SAMEX_MODO` (`registrar` | `cerrar`).
+`/api/integraciones` rechaza todo), `GUIAS_SAMEX_MODO` (`registrar` | `cerrar`),
+`GUIAS_SAMEX_IMPORTAR` (`false`: el informe solo anota lo que haría) y
+`GUIAS_SAMEX_AGENCIAS_ORIGEN` (`SANTIAGO`).
 
 Correo de despacho (opcional, apagado por defecto): `CORREO_DESPACHO`, `SMTP_PASSWORD` (API
 key de Resend, obligatoria con el flag), `CORREO_DESPACHO_COPIA`, `CORREO_DESPACHO_RESPONDER_A`,
@@ -190,9 +192,9 @@ para no reventar más tarde con un "column does not exist".
   `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS` (por defecto `SAMEX`, sin tildes ni mayúsculas), no
   cualquier transporte: el campo puede decir Calimport, y una guía propia tomada por externa
   desaparecería sin aviso. Se cuentan en `Resultado.porTransportistaExterno` y bodega ve el
-  número al sincronizar. **Es provisorio**: la integración ya está en el código (ver "Guías de
-  un transportista externo"); al encenderla la variable va vacía, entran todas y bodega marca
-  las de Samex. Lo que dice el pie queda solo como pista en `transportista_footer`. Las que ya
+  número al sincronizar. **Ya no hace falta vaciarla para Samex**: con el informe de Samex (ver
+  "Guías de un transportista externo"), una guía del pie SAMEX entra a la app cuando Samex tiene su
+  envío, de cualquier serie. Lo que dice el pie queda solo como pista en `transportista_footer`. Las que ya
   estaban importadas no se borran. Un `TRANSPORTE:` que
   dice "retira…" cuenta como retiro en local. `GUIAS_SYNC_FILTRO_EXTRA` es una condición
   OData y no alcanza a leer el pie.
@@ -329,8 +331,9 @@ anterior. En los dos casos **la guía sale de la ruta donde estaba**
 (`RutaRepository.quitarGuiaDeRutas`): si quedara, el repartidor anterior la vería en su
 recorrido sin poder tocarla. El orden de esa ruta salta un número; no se reoptimiza.
 
-**Guías de un transportista externo (Samex)** (desde el 2026-11-23; el plan está en
-`docs/planes/integracion-samex.md` y el portal de Samex, descrito en `../samex/docs/portal.md`):
+**Guías de un transportista externo (Samex)** (desde el 2026-11-23; los planes están en
+`docs/planes/integracion-samex.md` y `docs/planes/asociacion-envios-samex.md`, y el portal de
+Samex, descrito en `../samex/docs/portal.md`):
 
 - **También se puede marcar desde SAP, al crear la guía** (desde el 2026-11-23): bodega deja
   `U_Despachador = SAMEX` en el documento, y la sincronización (que ahora pide ese campo, solo con
@@ -370,11 +373,44 @@ recorrido sin poder tocarla. El orden de esa ruta salta un número; no se reopti
 
   `EnviosExternosService` guarda una fila de `envio_externo` por guía y decide:
   - **`ASOCIADO`**: un solo envío, con el folio exacto entre sus referencias y que no es de
-    otra guía.
+    otra guía que no nombre.
   - **`NO_ENCONTRADO`**: ningún envío.
   - **`CONFLICTO`**: cualquier otra cosa, sin tocar la guía.
 
   Prefiere dejar una guía sin asociar antes que cerrarla con el PDF de otro cliente.
+- **Asociar desde el informe de Samex** (desde el 2026-12-01, plan `asociacion-envios-samex`):
+  - **Por qué**: el folio de la GD sí viene en el envío (97 % de los de clientes desde Santiago en
+    noviembre), pero esas GD no estaban en la app: 70 % son de las series 71 (ANT) y 72 (CCP) y
+    casi todas están cerradas.
+  - **`POST /api/integraciones/samex/informe`** recibe el "Reporte envios completo" del portal,
+    ya sin datos personales, y lo procesa en `ProcesoInformeService`, un informe a la vez (el
+    segundo recibe 409):
+    1. `InformeEnviosService` lo guarda en `envio_portal`, una fila por envío.
+    2. `ClasificacionEnviosService` busca en SAP las GD de los envíos nuevos y decide
+       (`DecisionEnvio`). Lo hace por folio (`SapClient.fetchGuiasPorFolio`), de cualquier serie,
+       abierta o cerrada, solo números de 32 bits y en lotes de 15.
+    3. `AsociacionEnviosService`, con `GUIAS_SAMEX_IMPORTAR=true`, trae la GD
+       (`GuiaSyncService.importarSinFiltros`), la marca SAMEX recibida a la hora del envío
+       (`T` a SAP) y la asocia.
+  - **Cuándo se asocia solo** (`ClasificadorEnvios`, `GUIA`): un número del envío es el folio de
+    **una sola** GD, la GD es del día del envío o de hasta 7 días antes, Samex lo recibió en
+    `GUIAS_SAMEX_AGENCIAS_ORIGEN`, y la comuna de destino está como palabra completa en la dirección
+    o el pie.
+    - Si no calza la comuna, o el folio está en dos envíos: `PROPUESTA`.
+    - Si no hay GD que sirva: `SIN_GUIA`.
+    - Traslados entre sucursales: `TRASLADO`. Lo que Samex recibió en otra agencia:
+      `OTRA_AGENCIA`.
+  - **Lo que no se pisa** va a `PROPUESTA` con su motivo: una guía con repartidor u otro
+    transportista, ya resuelta, con otro envío, o que en SAP alguien movió (T, E o R) sin la app
+    (si la guía está en la app, solo cuando está sincronizada). **Si bodega quita o cambia el
+    número que puso el informe, ese envío pasa a propuesta** y no se rehace solo.
+  - **Un envío puede llevar varias guías** (V18; 2 de 68 en noviembre), pero solo si sus
+    referencias nombran el folio de cada guía dueña (asociada o fijada por bodega). Se asocia
+    entero o va entero a propuesta, y su PDF las cierra a todas.
+  - **La evidencia es de un número de envío**: si el de un seguimiento cambia,
+    `EnvioExterno.setNumero` descarta su PDF, su fecha de entrega y `fijado_a_mano`.
+  - **El lector todavía busca guía por guía**: el informe lo empieza a mandar con A-09 y A-10 del
+    plan.
 - **El PDF.** Si el envío está entregado y falta la evidencia, el lector sube el albarán con
   `PUT .../envios/{numero}/evidencia` (`application/pdf`). `AlmacenamientoFotos.guardarPdf` lo
   valida por contenido (`%PDF-`, hasta 15 MB) y lo guarda en el mismo depósito y con el mismo
@@ -392,7 +428,16 @@ recorrido sin poder tocarla. El orden de esa ruta salta un número; no se reopti
     2 días hábiles.
   - `PATCH /api/guias/{id}/envio-externo {numero}` fija el envío a mano cuando el folio quedó
     mal escrito en Samex. El lector lo busca por ese número y deja de exigir el folio en las
-    referencias (`fijado_a_mano`, columna con nombre explícito como `vuelve_a_bodega`).
+    referencias (`fijado_a_mano`, columna con nombre explícito como `vuelve_a_bodega`). No acepta
+    el número de otra guía.
+  - En el mismo `GET`, `informe` trae los envíos del informe que no se asociaron solos
+    (`RevisionEnviosService`): las `PROPUESTA` y los `SIN_GUIA` de los últimos 60 días, y cuántos
+    traslados y de otra agencia se ignoraron.
+  - `POST /api/envios-externos/{numero}/confirmar {folio?}` lo deja en `GUIA`, confirmado por
+    bodega (V19). Sin folio, confirma los que proponía; con folio, bodega dice cuál es la GD. La
+    guía se asocia en el informe siguiente, como fijada a mano.
+  - `POST /api/envios-externos/{numero}/descartar` lo deja en `DESCARTADO`, que no vuelve a la
+    lista. Se puede volver a confirmar.
 - **Tiene su propia puerta** (`IntegracionesSecurityConfig`). `/api/integraciones/**` es una
   cadena aparte que solo acepta el ID token de Google de la cuenta del lector:
   - firmado con las llaves de Google;
@@ -539,7 +584,8 @@ dirección leyendo el pie) · `PATCH /api/guias/{id}/reapertura` (R → P, bodeg
 `PATCH /api/rutas/mia/odometro` (el repartidor anota el kilometraje en su ruta de hoy) ·
 `PATCH /api/guias/{id}/transportista` (bodega marca "Despacho externo: SAMEX") ·
 `PATCH /api/guias/{id}/envio-externo` · `GET /api/envios-externos` · `GET /api/transportistas` ·
-`GET /api/integraciones/samex/pendientes`, `POST .../envios` y
+`POST /api/envios-externos/{numero}/confirmar` y `.../descartar` (bodega revisa el informe de Samex) ·
+`GET /api/integraciones/samex/pendientes`, `POST .../envios`, `POST .../informe` y
 `PUT .../envios/{numero}/evidencia` (solo el lector de Samex).
 Cada método declara su `@PreAuthorize` (ver "Roles"); un endpoint nuevo sin anotación
 queda abierto a cualquier usuario logueado.
@@ -593,6 +639,7 @@ sesión y el que se va deja de aparecer en el selector. Reglas de cuidado:
 | `POST /api/guias/sincronizar`, `POST /api/guias` | sí | 403 |
 | `PATCH /api/guias/{id}/repartidor`, `PATCH .../horario`, `PATCH .../direccion` | sí | 403 |
 | `PATCH .../transportista`, `PATCH .../envio-externo`, `GET /api/envios-externos`, `GET /api/transportistas` | sí | 403 |
+| `POST /api/envios-externos/{numero}/confirmar`, `.../descartar` | sí | 403 |
 | `POST /api/rutas`, `GET /api/rutas?repartidorId=`, `GET /api/rutas/historial` | sí | 403 (usa `/mia`) |
 | `GET /api/repartidores`, `GET /api/sap/**` | sí | 403 |
 | `GET /api/guias` | todas, con cualquier filtro | sólo las suyas; `?repartidorId=` ajeno → 403 |

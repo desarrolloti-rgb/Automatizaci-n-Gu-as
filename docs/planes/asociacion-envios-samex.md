@@ -1,7 +1,7 @@
 # Plan: asociar cada envío de Samex con su guía
 
 Estado: en curso. Aprobado el 2026-12-01; la fase 0 cambió el diseño (ver "Resultado de la fase
-0") y el usuario aprobó el nuevo el mismo día. A-04 a A-07 hechas (con A-06b).
+0") y el usuario aprobó el nuevo el mismo día. A-04 a A-08 hechas (con A-06b): el backend está completo.
 Fecha: 2026-11-30 · Responsable: TI Calimport
 Plan padre: `integracion-samex.md`. Este plan cambia su D-06 y su fase 4 (ver "Cómo encaja con lo
 que existe").
@@ -574,14 +574,25 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     - [x] Descartar la saca de la lista y no vuelve en el informe siguiente.
   - **Cómo verificar**: `mvnw test -Dtest=RevisionEnviosServiceTest,EnvioExternoControllerTest`.
 
-- [ ] **A-08 Documentación del backend** · S · Depende de: A-04 a A-07
-  - **Qué**:
+- [x] **A-08 Documentación del backend** · S · Depende de: A-04 a A-07 · Hecha el 2026-12-01.
+  - **Resultado**:
+    - En `CLAUDE.md`:
+      - las variables nuevas;
+      - un bloque "Asociar desde el informe de Samex" en la sección de Samex;
+      - confirmar y descartar en "Bodega ve y corrige";
+      - los endpoints nuevos, en la lista y en la tabla de roles;
+      - la nota de `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS`, que ya no tiene que ir vacía.
+    - En `env.ejemplo`, `GUIAS_SAMEX_IMPORTAR` y `GUIAS_SAMEX_AGENCIAS_ORIGEN`.
+  - **Ajuste**: `SAMEX_DIAS_INFORME` es del lector, no del backend: se documenta con A-10, en el
+    repo `samex`.
+  - **Qué** (lo planificado):
     - En `CLAUDE.md`, la sección de Samex: el informe, la importación por folio, los controles,
       los envíos de varias guías y las variables `GUIAS_SAMEX_IMPORTAR`,
       `GUIAS_SAMEX_AGENCIAS_ORIGEN` y `SAMEX_DIAS_INFORME`.
     - `env.ejemplo` con las variables nuevas.
   - **Criterios de aceptación**:
-    - [ ] Cada variable y endpoint nuevos están en los dos archivos (grep).
+    - [x] Cada variable y endpoint nuevos están en los dos archivos (grep): las dos variables, en
+      `CLAUDE.md`, `env.ejemplo` y `application.properties`; los tres endpoints, en `CLAUDE.md`.
 
 ### Fase 2: el lector (repo `Guias/samex`)
 
@@ -738,3 +749,5 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
   - V19 `confirmado_por_bodega`: lo confirmado se asocia como fijado a mano.
 
   Suite completa: 789 tests y 0 fallas.
+- 2026-12-01: A-07 commiteada (93a828d). A-08 hecha: `CLAUDE.md` y `env.ejemplo` al día. El backend
+  del plan está completo; sigue el lector (A-09, A-10) y la pantalla (A-11).
