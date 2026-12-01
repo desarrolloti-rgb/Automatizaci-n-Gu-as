@@ -1,7 +1,7 @@
 # Plan: asociar cada envío de Samex con su guía
 
 Estado: en curso. Aprobado el 2026-12-01; la fase 0 cambió el diseño (ver "Resultado de la fase
-0") y el usuario aprobó el nuevo el mismo día. A-04 a A-08 hechas (con A-06b): el backend está completo.
+0") y el usuario aprobó el nuevo el mismo día. A-04 a A-09 hechas (con A-06b): el backend está completo y el lector ya lee el informe.
 Fecha: 2026-11-30 · Responsable: TI Calimport
 Plan padre: `integracion-samex.md`. Este plan cambia su D-06 y su fase 4 (ver "Cómo encaja con lo
 que existe").
@@ -596,8 +596,28 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
 
 ### Fase 2: el lector (repo `Guias/samex`)
 
-- [ ] **A-09 Bajar y leer el informe** · M · Depende de: A-01
-  - **Qué**:
+- [x] **A-09 Bajar y leer el informe** · M · Depende de: A-01 · Hecha el 2026-12-01, en el repo
+  `samex`, sin commit (el repo todavía no tiene ninguno).
+  - **Resultado**:
+    - `FilaInforme` (en `modelos.py`, el contrato con el backend), `lectores.leer_informe` y
+      `Portal.informe`. La navegación por el menú se generalizó en `Portal._ir_a`.
+    - Tests: 14 en `tests/test_informe.py` y 1 en `test_portal.py`. `pytest`: 52 tests y 0 fallas;
+      `ruff` limpio, en el `.venv` que indica el README (estaba borrado: el Python del sistema no
+      tiene `pydantic-settings` ni `ruff`).
+    - **Probado contra el portal real**: una semana en 37 s, 18 envíos, 13 con entrega. Con el CSV
+      de noviembre se leen los 108 envíos.
+  - **Tropiezo**: Samex mostraba un aviso (una actualización programada) que tapaba "Informes
+    Predefinidos", y el clic caía en el aviso. `Portal._apartar_avisos` lo esconde solo en la página
+    del lector, sin cerrarlo en el portal, antes de cada navegación por el menú. Tiene su test, que
+    falla sin la corrección; está documentado en `portal.md`.
+  - **Decisiones**:
+    - Una entrega sin hora queda sin fecha de entrega: no se cierra una guía con una hora que Samex
+      no dio. En noviembre pasó en 1 de 101 entregadas.
+    - El guion solo se parte entre números (`312075-312076`); un texto como `OC-175057` queda entero.
+    - Una fecha ilegible viaja como `null` y el backend descarta esa fila con su motivo.
+  - **No hecho**: que el backend anote cuántos documentos descartó (la otra mitad de R-07). Con el
+    lector partiendo las celdas, en noviembre no se descarta ninguno: queda como mejora menor.
+  - **Qué** (lo planificado):
     - `Portal.informe(desde, hasta)`, el recorrido del spike: los campos de fecha por JS, el
       diálogo del separador, la espera del enlace `fa-file-csv` (hasta 4 min) y la descarga.
     - `lectores.leer_informe(bytes)`: UTF-8 con BOM, `;`, columnas por nombre. Devuelve solo las
@@ -608,11 +628,11 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
       más de 30 caracteres, todas de traslados en noviembre). El lector las parte por `[|,;/ -]`, y
       el backend anota cuántos documentos descartó, en vez de decir "no trae números de documento".
   - **Criterios de aceptación**:
-    - [ ] Fixture CSV escrito a mano (sin datos reales), con las 47 columnas y los casos de
+    - [x] Fixture CSV escrito a mano (sin datos reales), con las 47 columnas y los casos de
       noviembre: dos folios, `OTROS DOCUMENTOS` con `|`, números con guion, sin entrega, el carácter
       mal codificado.
-    - [ ] Si falta una columna esperada → `PortalCambio`.
-    - [ ] Ningún campo personal llega al resultado (test).
+    - [x] Si falta una columna esperada → `PortalCambio`.
+    - [x] Ningún campo personal llega al resultado (test).
   - **Cómo verificar**: `pytest -q` y `ruff check .`.
 
 - [ ] **A-10 La corrida nueva** · S · Depende de: A-04, A-09
@@ -751,3 +771,6 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
   Suite completa: 789 tests y 0 fallas.
 - 2026-12-01: A-07 commiteada (93a828d). A-08 hecha: `CLAUDE.md` y `env.ejemplo` al día. El backend
   del plan está completo; sigue el lector (A-09, A-10) y la pantalla (A-11).
+- 2026-12-01: A-08 commiteada (0794b4f). A-09 hecha en el repo `samex`, sin commit:
+  - el lector baja y lee el "Reporte envios completo", probado contra el portal real;
+  - un aviso de Samex tapaba el menú: ahora se esconde en la página del lector.
