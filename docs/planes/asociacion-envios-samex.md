@@ -597,7 +597,7 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
 ### Fase 2: el lector (repo `Guias/samex`)
 
 - [x] **A-09 Bajar y leer el informe** · M · Depende de: A-01 · Hecha el 2026-12-01, en el repo
-  `samex`, sin commit (el repo todavía no tiene ninguno).
+  `samex`, en su primer commit (`7f1e61b`, rama `main`, sin remoto).
   - **Resultado**:
     - `FilaInforme` (en `modelos.py`, el contrato con el backend), `lectores.leer_informe` y
       `Portal.informe`. La navegación por el menú se generalizó en `Portal._ir_a`.
@@ -774,3 +774,6 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
 - 2026-12-01: A-08 commiteada (0794b4f). A-09 hecha en el repo `samex`, sin commit:
   - el lector baja y lee el "Reporte envios completo", probado contra el portal real;
   - un aviso de Samex tapaba el menú: ahora se esconde en la página del lector.
+- 2026-12-01: primer commit del repo `samex` (`7f1e61b`, `main`, sin remoto): el lector entero (lo del
+  23-11 y A-09), los spikes sin `spike/salida` y 52 tests. Revisado antes de commitear: sin secretos ni
+  datos de clientes.
