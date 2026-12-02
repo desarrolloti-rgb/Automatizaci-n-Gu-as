@@ -774,16 +774,29 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
 
 ### Fase 3: frontend (repo `Frontend`)
 
-- [ ] **A-11 Samex: revisar, con envíos sin guía y propuestas** · M · Depende de: A-07
-  - **Qué**:
+- [x] **A-11 Samex: revisar, con envíos sin guía y propuestas** · M · Depende de: A-07 · Hecha el
+  2026-12-02 en la rama `feat/samex-revisar` del Frontend (desde `feat/quitar-del-portal`).
+  - **Resultado**: un bloque "Samex: envíos por revisar" junto a "Samex: revisar": número, fecha,
+    comuna, documentos, el motivo y la GD que propone; "Confirmar" (la que proponía), "Confirmar con
+    este folio" y "Descartar" (con confirmación). Cuántos traslados y de otra agencia se ignoraron.
+    Lógica en `envios-externos.ts` (5 specs nuevos); 249 tests y el build. Sin probar en el navegador.
+  - **Ajuste**: "Llegó por Samex (envío N)" quedó como "Llegó por el informe de Samex" (A-16c); el
+    número del envío ya lo dice la columna de transporte.
+  - **Hueco encontrado**: un envío `DESCARTADO` no aparece en la lista (el backend solo manda
+    propuestas y sin guía), así que **el deshacer de A-16 no se puede hacer desde la pantalla**: la
+    guía quitada tiene su envío descartado. **Cerrado el mismo día** (aprobado por el usuario): el
+    `GET` suma `informe.descartados` (los de 60 días, los últimos primero) y la pantalla los muestra
+    plegados en "Samex: envíos descartados", con "Confirmar". Backend 830 tests; Frontend 250 y el
+    build.
+  - **Qué** (lo planificado):
     - En el bloque "Samex: revisar", los envíos sin guía y las propuestas: número, fecha, comuna,
       números de documento, motivo, y "Confirmar con la guía…" o "Descartar".
     - Una guía que llegó por el informe dice "Llegó por Samex (envío N)".
     - La lógica pura va en `features/bodega/envios-externos.ts`.
   - **Criterios de aceptación**:
-    - [ ] `envios-externos.spec` cubre los textos de cada motivo y el orden (los más viejos
+    - [x] `envios-externos.spec` cubre los textos de cada motivo y el orden (los más viejos
       primero).
-    - [ ] Confirmar recarga la tabla.
+    - [x] Confirmar recarga la tabla.
   - **Cómo verificar**: `pnpm test` y el build.
 
 ### Fase 4: pruebas por etapas y salida

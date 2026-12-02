@@ -112,7 +112,7 @@ class EnvioExternoControllerTest {
     void laVistaDeBodegaTraeLosEnviosPorRevisar() throws Exception {
         when(envios.vistaBodega(eq("SAMEX"), any())).thenReturn(new VistaBodega(null, 0, List.of()));
         when(revision.vista(eq("SAMEX"), any())).thenReturn(new InformeVista(Instant.parse("2026-12-01T15:00:00Z"),
-                List.of(porRevisar(DecisionEnvio.PROPUESTA)), 30, 9));
+                List.of(porRevisar(DecisionEnvio.PROPUESTA)), 30, 9, List.of(porRevisar(DecisionEnvio.DESCARTADO))));
 
         mockMvc.perform(get("/api/envios-externos").header("Authorization", jefe))
                 .andExpect(status().isOk())
@@ -122,7 +122,8 @@ class EnvioExternoControllerTest {
                 .andExpect(jsonPath("$.informe.porRevisar[0].decision").value("PROPUESTA"))
                 .andExpect(jsonPath("$.informe.porRevisar[0].foliosGd[0]").value(311642))
                 .andExpect(jsonPath("$.informe.traslados").value(30))
-                .andExpect(jsonPath("$.informe.deOtraAgencia").value(9));
+                .andExpect(jsonPath("$.informe.deOtraAgencia").value(9))
+                .andExpect(jsonPath("$.informe.descartados[0].decision").value("DESCARTADO"));
     }
 
     @Test

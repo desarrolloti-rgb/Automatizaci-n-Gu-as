@@ -70,9 +70,11 @@ public class RevisionEnviosService {
      * @param porRevisar las propuestas y los sin guía de la ventana, los más viejos primero.
      * @param traslados y {@code deOtraAgencia}: cuántos de la ventana se ignoraron, para que bodega
      *     vea que no se perdieron.
+     * @param descartados los que bodega descartó en la ventana (también el envío de una guía que quitó
+     *     del portal, A-16), los últimos descartados primero: confirmarlos es como se deshace.
      */
     public record InformeVista(Instant ultimoInforme, List<EnvioPorRevisar> porRevisar, int traslados,
-                               int deOtraAgencia) {
+                               int deOtraAgencia, List<EnvioPorRevisar> descartados) {
     }
 
     @Transactional(readOnly = true)
@@ -86,8 +88,14 @@ public class RevisionEnviosService {
                 .toList();
         Instant ultimoInforme = repository.findTopByTransportistaOrderByUltimaVezDesc(transportista)
                 .map(EnvioPortal::getUltimaVez).orElse(null);
+        List<EnvioPorRevisar> descartados = ventana.stream()
+                .filter(e -> e.getDecision() == DecisionEnvio.DESCARTADO)
+                .sorted(Comparator.comparing(EnvioPortal::getDecididoEn, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(EnvioPortal::getNumero))
+                .map(EnvioPorRevisar::de)
+                .toList();
         return new InformeVista(ultimoInforme, porRevisar, contar(ventana, DecisionEnvio.TRASLADO),
-                contar(ventana, DecisionEnvio.OTRA_AGENCIA));
+                contar(ventana, DecisionEnvio.OTRA_AGENCIA), descartados);
     }
 
     private static int contar(List<EnvioPortal> envios, DecisionEnvio decision) {

@@ -87,6 +87,25 @@ class RevisionEnviosServiceTest {
     }
 
     @Test
+    void losDescartadosDeLaVentanaVanAparteLosUltimosPrimero() {
+        // Para deshacer: un envío descartado, también el de una guía que bodega quitó del portal
+        // (A-16), se recupera confirmándolo. Sin verlo en la pantalla no habría cómo.
+        envio("999900000201", "2026-11-20T15:00:00Z", DecisionEnvio.DESCARTADO, "descartado por bodega", 311001L);
+        EnvioPortal quitada = envio("999900000202", "2026-11-18T15:00:00Z", DecisionEnvio.PROPUESTA, null, 311002L);
+        quitada.decidir(DecisionEnvio.DESCARTADO, "bodega quitó del portal la guía folio 311002", List.of(311002L),
+                AHORA.plusSeconds(60));
+        repository.saveAndFlush(quitada);
+        envio("999900000203", "2026-09-01T15:00:00Z", DecisionEnvio.DESCARTADO, "viejo", 300002L);
+
+        InformeVista vista = service.vista(SAMEX, AHORA.plusSeconds(120));
+
+        assertEquals(List.of("999900000202", "999900000201"),
+                vista.descartados().stream().map(EnvioPorRevisar::numero).toList());
+        assertEquals("bodega quitó del portal la guía folio 311002", vista.descartados().get(0).motivo());
+        assertTrue(vista.porRevisar().isEmpty());
+    }
+
+    @Test
     void sinInformesLaVistaEstaVacia() {
         InformeVista vista = service.vista(SAMEX, AHORA);
 

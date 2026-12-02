@@ -451,7 +451,9 @@ Samex, descrito en `../samex/docs/portal.md`):
     el número de otra guía.
   - En el mismo `GET`, `informe` trae los envíos del informe que no se asociaron solos
     (`RevisionEnviosService`): las `PROPUESTA` y los `SIN_GUIA` de los últimos 60 días, y cuántos
-    traslados y de otra agencia se ignoraron.
+    traslados y de otra agencia se ignoraron. En `informe.descartados`, los `DESCARTADO` de la misma
+    ventana, los últimos primero: confirmarlos es como se deshace un descarte o se devuelve al portal
+    una guía quitada (A-16).
   - `POST /api/envios-externos/{numero}/confirmar {folio?}` lo deja en `GUIA`, confirmado por
     bodega (V19). Sin folio, confirma los que proponía; con folio, bodega dice cuál es la GD. La
     guía se asocia en el informe siguiente, como fijada a mano.
