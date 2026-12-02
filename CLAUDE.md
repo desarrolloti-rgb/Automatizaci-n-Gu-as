@@ -88,7 +88,7 @@ Variables de entorno (`application.properties` las exige; sin ellas la app no ar
 `DB_URL`, `DB_USER`, `DB_PASSWORD`, `SAP_BASE_URL`, `SAP_COMPANY_DB`, `SAP_USERNAME`,
 `SAP_PASSWORD`, `SAP_TRUST_SELF_SIGNED`, `JWT_SECRET`, `JWT_TTL_MINUTES` (default 720, una
 jornada de 12 h: la app instalada del repartidor guarda la sesión todo el turno),
-`GUIAS_SYNC_FILTRO_EXTRA`, `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS` (`SAMEX`). Opcional: `SESION_COMUN_SECRETO` (sesión común con el panel para
+`GUIAS_SYNC_FILTRO_EXTRA`, `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS` (vacía: se importan todas). Opcional: `SESION_COMUN_SECRETO` (sesión común con el panel para
 el jefe de bodega; vacío, apagada) y `SESION_COMUN_DIAS` (30).
 
 Transportistas externos (opcionales; ver "Guías de un transportista externo"): `GUIAS_TRANSPORTISTAS`
@@ -185,19 +185,20 @@ para no reventar más tarde con un "column does not exist".
   calle puede llamarse "Av. El Retiro", y el folio 233 de prueba se saltaba por eso. Sin una
   dirección, "DESPACHAR A" no alcanza y manda el resto del pie. Se cuentan en
   `Resultado.retirosEnLocal`.
-- **Las guías de un despachador externo (SAMEX) no se importan**, como los retiros: no las
-  reparte Calimport y su dirección puede estar en cualquier parte del país (hay una a
-  Calama). `FooterDespacho.transportista()` sale del `TRANSPORTE:` de la plantilla o, en los
-  pies a mano, de "DESPACHAR VÍA X A". Se salta solo si nombra a uno de
-  `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS` (por defecto `SAMEX`, sin tildes ni mayúsculas), no
-  cualquier transporte: el campo puede decir Calimport, y una guía propia tomada por externa
-  desaparecería sin aviso. Se cuentan en `Resultado.porTransportistaExterno` y bodega ve el
-  número al sincronizar. **Ya no hace falta vaciarla para Samex**: con el informe de Samex (ver
-  "Guías de un transportista externo"), una guía del pie SAMEX entra a la app cuando Samex tiene su
-  envío, de cualquier serie. Lo que dice el pie queda solo como pista en `transportista_footer`. Las que ya
-  estaban importadas no se borran. Un `TRANSPORTE:` que
-  dice "retira…" cuenta como retiro en local. `GUIAS_SYNC_FILTRO_EXTRA` es una condición
-  OData y no alcanza a leer el pie.
+- **Las guías de un despachador externo (SAMEX) entran al portal, y las marca el jefe** (desde el
+  2026-12-02; antes no se importaban, como los retiros). Entran pendientes y sin marcar, y el jefe
+  elige "Despacho externo: SAMEX" en el selector del repartidor: lo decide bodega, no el pie. Después
+  el informe de Samex las asocia a su envío (ver "Guías de un transportista externo"). Ojo: su
+  dirección puede estar en cualquier parte del país (hay una a Calama), y mientras nadie la marque
+  es una pendiente más. `FooterDespacho.transportista()` sale del `TRANSPORTE:` de la plantilla o,
+  en los pies a mano, de "DESPACHAR VÍA X A", y queda como pista en `transportista_footer`.
+  `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS` sigue existiendo, **vacía por defecto**: una guía cuyo pie
+  nombra a uno de esa lista (sin tildes ni mayúsculas) se salta y se cuenta en
+  `Resultado.porTransportistaExterno`, pero entonces el jefe no la ve ni la puede marcar. Se salta
+  solo la que nombra a uno de la lista, no cualquier transporte: el campo puede decir Calimport, y
+  una guía propia tomada por externa desaparecería sin aviso. Un `TRANSPORTE:` que dice "retira…"
+  cuenta como retiro en local. `GUIAS_SYNC_FILTRO_EXTRA` es una condición OData y no alcanza a leer
+  el pie.
 - **Una guía ya resuelta (ENTREGADA o RECHAZADA) no se toca nunca más**: su contenido es la
   evidencia de lo que pasó, y reescribirlo la borraría.
 - Los campos que genera la app —repartidor, estado, foto— no se tocan en la sincronización.
@@ -341,7 +342,7 @@ Samex, descrito en `../samex/docs/portal.md`):
   repartidor ni transportista la tomó antes: lo que bodega decidió en la app no lo pisa lo que se
   escribió en SAP al crearla. Un `U_Despachador` que no está en `GUIAS_TRANSPORTISTAS` (el nombre
   de una persona, por ejemplo) no marca nada. Para que llegue, `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS`
-  tiene que ir vacía: si no, el filtro del pie la salta antes.
+  tiene que ir vacía, que es el defecto: si no, el filtro del pie la salta antes.
 - **Lo decide bodega, no el pie.** `PATCH /api/guias/{id}/transportista {transportista}`
   (`GuiaService.definirTransportista`) es la otra opción del selector del repartidor. Marcarla:
   - le quita el repartidor y la saca de su ruta;
@@ -365,16 +366,21 @@ Samex, descrito en `../samex/docs/portal.md`):
   no entra en `POST /api/rutas`. El pie solo deja una pista, `transportista_footer`, que se
   refresca en cada sincronización.
 - **El estado lo trae un lector del portal** (`../samex`, un Cloud Run Job: Samex no tiene API).
-  Parte de las guías, no del portal:
-  - `GET /api/integraciones/samex/pendientes` le da las marcadas sin cerrar, primero las nunca
-    buscadas.
-  - Busca cada una por su folio, o por el número de envío si ya está confirmado.
-  - Devuelve lo que encontró en `POST .../envios`.
+  Desde A-10 del plan `asociacion-envios-samex` (2026-12-02) parte del informe de envíos, no de
+  las guías:
+  - Baja el "Reporte envios completo" de las últimas 3 semanas y lo manda a `POST .../informe`
+    (ver "Asociar desde el informe de Samex").
+  - Busca por número de envío solo las asociadas cuyo envío ya no viene en el informe
+    (`GET /api/integraciones/samex/pendientes`, primero las nunca buscadas) y devuelve lo que
+    encontró en `POST .../envios`. **Ninguna guía se busca por su folio.**
 
   `EnviosExternosService` guarda una fila de `envio_externo` por guía y decide:
   - **`ASOCIADO`**: un solo envío, con el folio exacto entre sus referencias y que no es de
     otra guía que no nombre.
-  - **`NO_ENCONTRADO`**: ningún envío.
+  - **`NO_ENCONTRADO`**: ningún envío. Una guía marcada que ningún envío del informe asocia
+    queda así en cada informe (`anotarSinEnvio`), con el porqué: "el envío N nombra el folio, pero
+    quedó como propuesta…", o que el informe no trae su folio. Es lo que antes dejaba la búsqueda
+    por folio, y lo que hace que bodega la vea en "Samex: revisar".
   - **`CONFLICTO`**: cualquier otra cosa, sin tocar la guía.
 
   Prefiere dejar una guía sin asociar antes que cerrarla con el PDF de otro cliente.
@@ -389,9 +395,13 @@ Samex, descrito en `../samex/docs/portal.md`):
     2. `ClasificacionEnviosService` busca en SAP las GD de los envíos nuevos y decide
        (`DecisionEnvio`). Lo hace por folio (`SapClient.fetchGuiasPorFolio`), de cualquier serie,
        abierta o cerrada, solo números de 32 bits y en lotes de 15.
-    3. `AsociacionEnviosService`, con `GUIAS_SAMEX_IMPORTAR=true`, trae la GD
-       (`GuiaSyncService.importarSinFiltros`), la marca SAMEX recibida a la hora del envío
-       (`T` a SAP) y la asocia.
+    3. `AsociacionEnviosService` asocia el envío a su guía. Con `GUIAS_SAMEX_IMPORTAR=false`, el
+       defecto, solo si el jefe ya marcó SAMEX la guía de cada folio: las demás ni se buscan en SAP,
+       y el envío queda por asociar (no pasa a propuesta) hasta el informe siguiente a que la
+       marquen. Con `true`, además trae la GD que no está en la app
+       (`GuiaSyncService.importarSinFiltros`) y marca SAMEX la que nadie marcó, recibida a la hora
+       del envío (`T` a SAP). **Un envío que bodega confirmó en "Samex: revisar" se trae y se marca
+       aunque la importación esté apagada**: esa decisión ya la tomó el jefe.
   - **Cuándo se asocia solo** (`ClasificadorEnvios`, `GUIA`): un número del envío es el folio de
     **una sola** GD, la GD es del día del envío o de hasta 7 días antes, Samex lo recibió en
     `GUIAS_SAMEX_AGENCIAS_ORIGEN`, y la comuna de destino está como palabra completa en la dirección
@@ -409,8 +419,6 @@ Samex, descrito en `../samex/docs/portal.md`):
     entero o va entero a propuesta, y su PDF las cierra a todas.
   - **La evidencia es de un número de envío**: si el de un seguimiento cambia,
     `EnvioExterno.setNumero` descarta su PDF, su fecha de entrega y `fijado_a_mano`.
-  - **El lector todavía busca guía por guía**: el informe lo empieza a mandar con A-09 y A-10 del
-    plan.
 - **El PDF.** Si el envío está entregado y falta la evidencia, el lector sube el albarán con
   `PUT .../envios/{numero}/evidencia` (`application/pdf`). `AlmacenamientoFotos.guardarPdf` lo
   valida por contenido (`%PDF-`, hasta 15 MB) y lo guarda en el mismo depósito y con el mismo
@@ -427,8 +435,8 @@ Samex, descrito en `../samex/docs/portal.md`):
     seguimiento de cada una. Lleva `revisar` si hay conflicto, o si la guía no se encuentra tras
     2 días hábiles.
   - `PATCH /api/guias/{id}/envio-externo {numero}` fija el envío a mano cuando el folio quedó
-    mal escrito en Samex. El lector lo busca por ese número y deja de exigir el folio en las
-    referencias (`fijado_a_mano`, columna con nombre explícito como `vuelve_a_bodega`). No acepta
+    mal escrito en Samex. Se asocia por ese número (con el informe, o el lector lo busca si ya no
+    viene en él) y deja de exigir el folio en las referencias (`fijado_a_mano`, columna con nombre explícito como `vuelve_a_bodega`). No acepta
     el número de otra guía.
   - En el mismo `GET`, `informe` trae los envíos del informe que no se asociaron solos
     (`RevisionEnviosService`): las `PROPUESTA` y los `SIN_GUIA` de los últimos 60 días, y cuántos

@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,9 +37,15 @@ import tools.jackson.databind.JsonNode;
  * transportista y la asocia al envío (A-06 del plan {@code asociacion-envios-samex}). También refresca
  * el estado y la fecha de entrega de las guías ya asociadas, y dice qué PDF faltan.
  *
- * <p>Va detrás de {@code guias.samex.importar} ({@code GUIAS_SAMEX_IMPORTAR}, apagado por defecto):
- * traer GD de otras series y escribirles T en SAP es nuevo, y primero se mira en sombra lo que haría
- * (la decisión de A-05 queda anotada igual).
+ * <p>Con {@code guias.samex.importar} apagado ({@code GUIAS_SAMEX_IMPORTAR}, el valor por defecto) solo
+ * asocia las guías que bodega ya marcó con el transportista: el jefe decide que una guía va por Samex,
+ * y el informe hace el resto. Encendido, además trae de SAP las GD que no están en la app y marca las
+ * que nadie marcó: eso es nuevo (GD de otras series, T en SAP) y primero se mira en sombra. Un envío
+ * que bodega confirmó en "Samex: revisar" (A-07) se trae y se marca igual: esa decisión ya la tomó
+ * el jefe. La decisión de A-05 queda anotada igual.
+ *
+ * <p>Las guías marcadas que ningún envío asoció quedan como no encontradas, con el porqué, para que
+ * bodega las revise ({@link EnviosExternosService#anotarSinEnvio}).
  *
  * <p>Lo que no se puede asociar sin pisar algo pasa a {@link DecisionEnvio#PROPUESTA} con el motivo,
  * para que lo vea bodega: la guía la lleva un repartidor u otro transportista, ya se resolvió, ya
@@ -82,7 +89,8 @@ public class AsociacionEnviosService {
     }
 
     /**
-     * @param encendida si {@code guias.samex.importar} está encendido; apagado no se hizo nada.
+     * @param encendida si {@code guias.samex.importar} está encendido; apagado, solo se asociaron las
+     *     guías que bodega había marcado.
      * @param asociadas las guías que quedaron asociadas a su envío en esta corrida.
      * @param importadas las que no estaban en la app y se trajeron de SAP.
      * @param aPropuesta los envíos que pasaron a propuesta para que decida bodega.
@@ -99,22 +107,44 @@ public class AsociacionEnviosService {
      *     estado y la fecha de entrega guardados son de hoy (revisión R-06).
      */
     public Asociacion asociar(String transportista, Collection<String> delInforme, Instant ahora) {
-        if (!importar) {
-            return new Asociacion(false, 0, 0, 0, List.of());
-        }
         Set<String> deHoy = delInforme == null ? Set.of() : Set.copyOf(delInforme);
         List<EnvioPortal> ventana = envioPortalRepository
                 .findByTransportistaAndFechaEmisionAfterOrderByNumero(transportista, ahora.minus(VENTANA));
-        if (ventana.isEmpty()) {
-            return new Asociacion(true, 0, 0, 0, List.of());
+        Set<String> necesitan = new LinkedHashSet<>();
+        Resultado resultado = new Resultado();
+        if (!ventana.isEmpty()) {
+            asociarVentana(transportista, ventana, deHoy, ahora, resultado, necesitan);
         }
+        envioPortalRepository.saveAll(resultado.cambiados);
+        // Después de asociar: las decisiones que cambiaron en esta corrida ya están en la ventana.
+        int sinEnvio = 0;
+        try {
+            sinEnvio = enviosExternos.anotarSinEnvio(transportista,
+                    porQueNoSeAsocio(transportista, ventana, resultado.retenidos), ahora);
+        } catch (RuntimeException e) {
+            // Lo asociado ya quedó guardado y el lector necesita la lista de PDF: las guías sin envío
+            // se anotan en el informe siguiente (revisión R-04).
+            log.warn("No se pudieron anotar las guias de {} sin envio ({}: {}); quedan para el informe siguiente",
+                    transportista, e.getClass().getSimpleName(), e.getMessage());
+        }
+
+        // Sin datos de clientes: cuántas de cada cosa.
+        log.info("Asociacion de {} (importar {}): {} guias asociadas ({} traidas de SAP), {} envios a propuesta, "
+                        + "{} PDF por bajar, {} guias marcadas sin envio",
+                transportista, importar ? "encendido" : "apagado", resultado.asociadas, resultado.importadas,
+                resultado.cambiados.size(), necesitan.size(), sinEnvio);
+        return new Asociacion(importar, resultado.asociadas, resultado.importadas, resultado.cambiados.size(),
+                List.copyOf(necesitan));
+    }
+
+    private void asociarVentana(String transportista, List<EnvioPortal> ventana, Set<String> deHoy, Instant ahora,
+                                Resultado resultado, Set<String> necesitan) {
         Map<String, List<EnvioExterno>> asociados = envioExternoRepository
                 .findByTransportistaAndNumeroIn(transportista, ventana.stream().map(EnvioPortal::getNumero).toList())
                 .stream()
                 .filter(s -> s.getResultado() == ResultadoEnvio.ASOCIADO)
                 .collect(Collectors.groupingBy(EnvioExterno::getNumero));
 
-        Set<String> necesitan = new LinkedHashSet<>();
         // Las ya asociadas se refrescan aunque su envío haya pasado después a propuesta (un folio
         // repetido, A-05): eso no deshace la asociación que ya estaba. Solo las que vinieron en este
         // informe: de las demás, lo guardado es una foto vieja que pisaría lo que dejó la búsqueda
@@ -142,26 +172,112 @@ public class AsociacionEnviosService {
                 .filter(e -> !asociados.getOrDefault(e.getNumero(), List.of()).stream()
                         .map(EnvioExterno::getFolio).toList().containsAll(e.foliosGd()))
                 .toList();
-        Resultado resultado = new Resultado();
+        if (!importar) {
+            porAsociar = conTodasMarcadas(transportista, porAsociar, resultado);
+        }
         if (!porAsociar.isEmpty()) {
             Map<Long, List<JsonNode>> gds = buscarEnSap(transportista, porAsociar);
-            if (gds != null) {
-                for (EnvioPortal envio : porAsociar) {
-                    try {
-                        asociarEnvio(transportista, envio, gds, ahora, resultado, necesitan);
-                    } catch (RuntimeException e) {
-                        anotarError(transportista, envio, e);
-                    }
+            for (EnvioPortal envio : porAsociar) {
+                if (gds == null) {
+                    resultado.retener(envio, "SAP no respondió: se intenta en el informe siguiente");
+                    continue;
+                }
+                try {
+                    asociarEnvio(transportista, envio, gds, ahora, resultado, necesitan);
+                } catch (RuntimeException e) {
+                    anotarError(transportista, envio, e);
+                    resultado.retener(envio, "no se pudo asociar: se intenta en el informe siguiente");
                 }
             }
         }
-        envioPortalRepository.saveAll(resultado.cambiados);
+    }
 
-        // Sin datos de clientes: cuántas de cada cosa.
-        log.info("Asociacion de {}: {} guias asociadas ({} traidas de SAP), {} envios a propuesta, {} PDF por bajar",
-                transportista, resultado.asociadas, resultado.importadas, resultado.cambiados.size(), necesitan.size());
-        return new Asociacion(true, resultado.asociadas, resultado.importadas, resultado.cambiados.size(),
-                List.copyOf(necesitan));
+    /**
+     * Sin la importación, un envío se asocia solo si bodega ya marcó con el transportista la guía de cada
+     * uno de sus folios; los demás ni se buscan en SAP. No pasan a propuesta: siguen por asociar, y se
+     * asocian en el informe siguiente a que el jefe marque la que falta.
+     */
+    private List<EnvioPortal> conTodasMarcadas(String transportista, List<EnvioPortal> envios, Resultado resultado) {
+        Set<Long> marcadas = guiaRepository.findByTransportistaAndEstado(transportista, EstadoGuia.PENDIENTE).stream()
+                .map(Guia::getFolio)
+                .collect(Collectors.toSet());
+        List<EnvioPortal> conTodas = new ArrayList<>();
+        for (EnvioPortal envio : envios) {
+            Optional<Long> falta = envio.foliosGd().stream().filter(folio -> !marcadas.contains(folio)).findFirst();
+            // Lo que confirmó bodega en "Samex: revisar" ya es una decisión del jefe, como marcar la guía
+            // (revisión R-01 de A-10b): se trae y se marca aunque la importación esté apagada.
+            if (falta.isPresent() && !envio.isConfirmadoPorBodega()) {
+                resultado.retener(envio, sinMarcar(transportista, falta.get()));
+            } else {
+                conTodas.add(envio);
+            }
+        }
+        return conTodas;
+    }
+
+    private static String sinMarcar(String transportista, long folio) {
+        return "la GD folio " + folio + " no está marcada " + transportista + " en la app";
+    }
+
+    /**
+     * Para cada folio que nombra un envío de la ventana, por qué ese envío no quedó asociado: es lo que
+     * ve bodega en una guía marcada que sigue sin envío. A una guía asociada no le llega, porque
+     * {@link EnviosExternosService#anotarSinEnvio} no la toca.
+     *
+     * <p>Si varios envíos nombran el folio, gana el que más probablemente es el suyo (revisión R-03):
+     * primero el que tiene ese folio como GD, y entre ellos el que quedó más cerca de asociarse. Un
+     * número cualquiera del envío (una OC, una factura) puede coincidir con un folio, y nombrarle a
+     * bodega el envío de otro cliente la empuja a fijar el número equivocado.
+     */
+    private static Map<Long, String> porQueNoSeAsocio(String transportista, List<EnvioPortal> ventana,
+                                                      Map<String, String> retenidos) {
+        List<EnvioPortal> porCercania = ventana.stream()
+                .sorted(Comparator.comparingInt(e -> cercania(e, retenidos)))
+                .toList();
+        Map<Long, String> porFolio = new HashMap<>();
+        for (boolean comoGd : List.of(true, false)) {
+            for (EnvioPortal envio : porCercania) {
+                String porQue = retenidos.getOrDefault(envio.getNumero(), comoQuedo(envio));
+                List<Long> folios = comoGd ? envio.foliosGd() : ClasificadorEnvios.foliosCandidatos(envio.documentos());
+                for (Long folio : folios) {
+                    porFolio.putIfAbsent(folio, "El envío " + envio.getNumero() + " de " + transportista
+                            + " nombra el folio " + folio + ", pero " + porQue);
+                }
+            }
+        }
+        return porFolio;
+    }
+
+    /** Qué tan cerca de asociarse quedó el envío: menos es más cerca. */
+    private static int cercania(EnvioPortal envio, Map<String, String> retenidos) {
+        if (retenidos.containsKey(envio.getNumero())) {
+            return 0;
+        }
+        if (envio.getDecision() == null) {
+            return 3;
+        }
+        return switch (envio.getDecision()) {
+            case GUIA -> 1;
+            case PROPUESTA -> 2;
+            case SIN_GUIA -> 3;
+            case DESCARTADO -> 4;
+            case TRASLADO, OTRA_AGENCIA -> 5;
+        };
+    }
+
+    private static String comoQuedo(EnvioPortal envio) {
+        String motivo = envio.getMotivo() == null || envio.getMotivo().isBlank() ? "" : ": " + envio.getMotivo();
+        if (envio.getDecision() == null) {
+            return "todavía no se clasifica (SAP no respondió)";
+        }
+        return switch (envio.getDecision()) {
+            case GUIA -> "todavía no se asocia";
+            case PROPUESTA -> "quedó como propuesta para bodega" + motivo;
+            case SIN_GUIA -> "no se le encontró una GD que sirva" + motivo;
+            case TRASLADO -> "es un traslado entre sucursales" + motivo;
+            case OTRA_AGENCIA -> "lo recibió otra agencia" + motivo;
+            case DESCARTADO -> "bodega lo descartó" + motivo;
+        };
     }
 
     /**
@@ -178,10 +294,16 @@ public class AsociacionEnviosService {
         private int asociadas;
         private int importadas;
         private final List<EnvioPortal> cambiados = new ArrayList<>();
+        /** Los envíos que siguen por asociar, con el porqué: se intentan en el informe siguiente. */
+        private final Map<String, String> retenidos = new HashMap<>();
 
         void aPropuesta(EnvioPortal envio, String motivo, Instant ahora) {
             envio.decidir(DecisionEnvio.PROPUESTA, motivo, envio.foliosGd(), ahora);
             cambiados.add(envio);
+        }
+
+        void retener(EnvioPortal envio, String porQue) {
+            retenidos.put(envio.getNumero(), porQue);
         }
     }
 
@@ -222,6 +344,21 @@ public class AsociacionEnviosService {
                 return;
             }
             revisadas.add(new Revisada(folio, fila, guia));
+        }
+        if (!importar && !envio.isConfirmadoPorBodega()) {
+            // Traer o marcar una guía es de la importación: apagada, lo decide el jefe.
+            for (Revisada revisada : revisadas) {
+                if (revisada.guia() == null) {
+                    // El folio está marcado en la app, pero en SAP es de otro documento (revisión R-04).
+                    resultado.retener(envio, "en SAP la GD folio " + revisada.folio()
+                            + " es otro documento que la guía de la app");
+                    return;
+                }
+                if (revisada.guia().getTransportista() == null) {
+                    resultado.retener(envio, sinMarcar(transportista, revisada.folio()));
+                    return;
+                }
+            }
         }
 
         for (Revisada revisada : revisadas) {

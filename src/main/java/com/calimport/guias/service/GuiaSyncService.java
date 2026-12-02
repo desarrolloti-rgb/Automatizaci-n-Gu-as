@@ -38,13 +38,14 @@ public class GuiaSyncService {
 
     /**
      * @param transportistasExternos los despachadores externos ("SAMEX") cuyas guías no se
-     *     importan: no las lleva un repartidor de Calimport. Vacío = se importan todas, que
-     *     es como se apaga el filtro cuando esas guías se integren a la app.
+     *     importan: no las lleva un repartidor de Calimport. Vacío, el valor por defecto desde el
+     *     2026-12-02, = se importan todas: las del pie SAMEX entran pendientes y el jefe de bodega
+     *     las marca, y el informe de Samex las asocia a su envío.
      */
     public GuiaSyncService(SapClient sapClient, GuiaService guiaService,
                             @Value("${guias.sync.filtro-extra:}") String filtroExtra,
                             @Value("${guias.sap.udf-estado-logistico:false}") boolean udfEstadoLogistico,
-                            @Value("${guias.sync.transportistas-externos:SAMEX}") List<String> transportistasExternos) {
+                            @Value("${guias.sync.transportistas-externos:}") List<String> transportistasExternos) {
         this.sapClient = sapClient;
         this.guiaService = guiaService;
         this.filtroExtra = filtroExtra;

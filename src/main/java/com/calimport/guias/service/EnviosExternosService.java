@@ -35,9 +35,11 @@ import com.calimport.guias.utils.ApiException;
  * El seguimiento de las guías que lleva un transportista externo (SAMEX), contado por el lector
  * de su portal (el job {@code samex-sync}, que no tiene API).
  *
- * <p>El lector parte de las guías, no del portal: pide las {@link #pendientes}, busca cada una
- * por su folio (o por su número de envío, si ya se confirmó) y devuelve lo que encontró con
- * {@link #registrar}. Acá se decide si ese envío es el de la guía, con reglas que prefieren dejar
+ * <p>Desde A-10 del plan {@code asociacion-envios-samex} el lector parte del informe de envíos del
+ * portal, que asocia {@link AsociacionEnviosService} ({@link #asociarDesdeInforme}). De las
+ * {@link #pendientes} solo busca, por su número, las asociadas cuyo envío ya no viene en el informe, y
+ * devuelve lo que encontró con {@link #registrar}. Acá se decide si ese envío es el de la guía, con
+ * reglas que prefieren dejar
  * una guía sin asociar antes que asociarle el envío de otra: cerrarla con el PDF de otro cliente
  * no se deshace.
  *
@@ -267,8 +269,8 @@ public class EnviosExternosService {
     /**
      * Bodega fija a mano el número de envío de una guía, cuando el folio no quedó bien escrito en
      * el portal y la búsqueda no la encuentra (o encuentra otra cosa). Desde ahí el lector la busca
-     * por ese número. Sin número ({@code null} o vacío) deshace lo fijado y se vuelve a buscar por
-     * el folio.
+     * por ese número. Sin número ({@code null} o vacío) deshace lo fijado, y la guía espera un envío
+     * del informe que nombre su folio.
      */
     @Transactional
     public EnvioExterno fijarNumero(Long guiaId, String numero) {
@@ -288,7 +290,8 @@ public class EnviosExternosService {
             seguimiento.setFijadoAMano(false);
             seguimiento.setNumero(null);
             seguimiento.setResultado(ResultadoEnvio.NO_ENCONTRADO);
-            seguimiento.setMotivo("Bodega quitó el número de envío: se vuelve a buscar por el folio");
+            seguimiento.setMotivo("Bodega quitó el número de envío: se asocia con el informe cuando un envío "
+                    + "nombre el folio");
             noVolverAAsociarSolo(transportista, anterior, "quitó", guia.getFolio());
             return envioRepository.save(seguimiento);
         }
@@ -385,6 +388,48 @@ public class EnviosExternosService {
         // La que ya tenía su PDF de antes se cierra apenas se pasa a modo cerrar, como en registrar.
         cerrarSiCorresponde(seguimiento);
         return seguimiento.getFechaEntrega() != null && seguimiento.getEvidenciaUrl() == null;
+    }
+
+    /**
+     * Las guías marcadas con este transportista que ningún envío del informe asoció quedan como no
+     * encontradas, con el porqué, y desde ahí "Samex: revisar" las muestra a los 2 días hábiles. Es lo
+     * que antes dejaba la búsqueda por folio del lector, que se retiró cuando la corrida pasó a partir
+     * del informe (A-10 del plan {@code asociacion-envios-samex}): sin esto, una guía cuyo folio quedó
+     * mal escrito en el portal no la vería nunca nadie.
+     *
+     * <p>No toca lo asociado, lo que quedó en conflicto en una búsqueda por número, ni lo que fijó
+     * bodega aunque la búsqueda por ese número no lo haya encontrado: eso ya dice lo suyo, y su
+     * última búsqueda ordena lo que el lector busca primero.
+     *
+     * <p>Lo que ya tiene seguimiento se escribe con un UPDATE condicionado
+     * ({@link EnvioExternoRepository#anotarSinEnvio}), no con un save de lo leído: si bodega fijó el
+     * número entretanto, no se pisa. Si bodega crea el seguimiento justo a la vez, el INSERT de acá
+     * choca con el suyo y esta corrida falla entera: se anota en el informe siguiente.
+     *
+     * @param porQue para los folios que un envío del informe nombra sin haberse asociado, el motivo.
+     * @return cuántas guías quedaron sin envío.
+     */
+    @Transactional
+    public int anotarSinEnvio(String transportista, Map<Long, String> porQue, Instant ahora) {
+        List<Guia> marcadas = guiaRepository.findByTransportistaAndEstado(transportista, EstadoGuia.PENDIENTE);
+        Map<Long, EnvioExterno> seguimientos = envioRepository
+                .findByGuiaIdIn(marcadas.stream().map(Guia::getId).toList()).stream()
+                .collect(Collectors.toMap(EnvioExterno::getGuiaId, Function.identity()));
+        int sinEnvio = 0;
+        for (Guia guia : marcadas) {
+            String motivo = recortar(porQue.getOrDefault(guia.getFolio(),
+                    "El informe de " + transportista + " no trae un envío con el folio " + guia.getFolio()), 500);
+            EnvioExterno seguimiento = seguimientos.get(guia.getId());
+            if (seguimiento == null) {
+                EnvioExterno nuevo = new EnvioExterno(guia.getId(), transportista, guia.getFolio(), ahora);
+                nuevo.setMotivo(motivo);
+                envioRepository.save(nuevo);
+                sinEnvio++;
+            } else if (seguimiento.getResultado() == ResultadoEnvio.NO_ENCONTRADO && !seguimiento.isFijadoAMano()) {
+                sinEnvio += envioRepository.anotarSinEnvio(seguimiento.getId(), motivo, ahora);
+            }
+        }
+        return sinEnvio;
     }
 
     // --- lo que ve bodega ---

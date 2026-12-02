@@ -1,5 +1,6 @@
 package com.calimport.guias.service;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
@@ -81,7 +82,7 @@ class AsociacionEnviosServiceTest {
     @Autowired
     private GuiaSyncService guiaSyncService;
 
-    @Autowired
+    @MockitoSpyBean
     private EnviosExternosService enviosExternos;
 
     @MockitoBean
@@ -547,19 +548,313 @@ class AsociacionEnviosServiceTest {
         assertTrue(guiaRepository.findByDocEntry(46310).isPresent());
     }
 
+    // --- con la importación apagada: el jefe marca SAMEX y el informe hace el resto ---
+
+    /** Como corre por defecto ({@code GUIAS_SAMEX_IMPORTAR=false}). */
+    private AsociacionEnviosService sinImportar() {
+        return new AsociacionEnviosService(envioPortalRepository, envioExternoRepository,
+                guiaRepository, guiaService, guiaSyncService, enviosExternos, sapClient, false, false);
+    }
+
     @Test
     void conImportarApagadoNoTraeNiMarcaNada() {
-        AsociacionEnviosService apagado = new AsociacionEnviosService(envioPortalRepository, envioExternoRepository,
-                guiaRepository, guiaService, guiaSyncService, enviosExternos, sapClient, false, false);
         envioGuia(NUMERO, 312075L);
         long guias = guiaRepository.count();
 
-        Asociacion asociacion = apagado.asociar(SAMEX, List.of(NUMERO), AHORA);
+        Asociacion asociacion = sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA);
 
         assertEquals(new Asociacion(false, 0, 0, 0, List.of()), asociacion);
         assertEquals(guias, guiaRepository.count());
+        // Ninguna de sus GD está marcada en la app: no hay nada que preguntarle a SAP.
         verify(sapClient, never()).fetchGuiasPorFolio(any(), anyBoolean());
         // Lo decidido queda anotado igual (A-05).
         assertEquals(DecisionEnvio.GUIA, envio(NUMERO).getDecision());
+    }
+
+    @Test
+    void conImportarApagadoLaGuiaQueElJefeMarcoSamexSeAsociaYPideSuPdf() {
+        Guia guia = guiaSamexEnLaApp(46310, 312075, EMISION);
+        EnvioPortal envio = envioGuia(NUMERO, 312075L);
+        envio.setEstadoPortal("Entregada");
+        envio.setFechaEntrega(Instant.parse("2026-11-25T14:30:00Z"));
+        envioPortalRepository.saveAndFlush(envio);
+        sapDevuelve(gd(46310, 312075, "T"));
+
+        Asociacion asociacion = sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA);
+
+        assertEquals(new Asociacion(false, 1, 0, 0, List.of(NUMERO)), asociacion);
+        EnvioExterno seguimiento = envioExternoRepository.findByGuiaId(guia.getId()).orElseThrow();
+        assertEquals(ResultadoEnvio.ASOCIADO, seguimiento.getResultado());
+        assertEquals(NUMERO, seguimiento.getNumero());
+        assertEquals(EMISION, guiaRepository.findById(guia.getId()).orElseThrow().getFechaRecepcionRepartidor());
+    }
+
+    @Test
+    void conImportarApagadoUnaGuiaSinMarcarEsperaAQueElJefeLaMarque() {
+        guiaRepository.saveAndFlush(new Guia(46310, 312075L, "Cliente del Sur", "Colon 100, Talcahuano"));
+        envioGuia(NUMERO, 312075L);
+        sapDevuelve(gd(46310, 312075, null));
+
+        Asociacion antes = sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA);
+
+        assertEquals(new Asociacion(false, 0, 0, 0, List.of()), antes);
+        assertNull(guiaDe(46310).getTransportista());
+        assertTrue(envioExternoRepository.findByGuiaId(guiaDe(46310).getId()).isEmpty());
+        // No pasa a propuesta: si pasara, ya no se asociaría solo cuando el jefe la marque.
+        assertEquals(DecisionEnvio.GUIA, envio(NUMERO).getDecision());
+
+        guiaService.definirTransportista(guiaDe(46310).getId(), SAMEX);
+        Asociacion despues = sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA.plusSeconds(3600));
+
+        assertEquals(1, despues.asociadas());
+        assertEquals(NUMERO, envioExternoRepository.findByGuiaId(guiaDe(46310).getId()).orElseThrow().getNumero());
+    }
+
+    @Test
+    void conImportarApagadoNoTraeUnaGdDistintaDeLaMarcadaAunqueTengaSuFolio() {
+        // El folio está marcado en la app, pero en SAP la GD con ese folio es otra (otro DocEntry).
+        guiaSamexEnLaApp(46310, 312075, EMISION);
+        envioGuia(NUMERO, 312075L);
+        sapDevuelve(gd(46999, 312075, null));
+
+        Asociacion asociacion = sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA);
+
+        assertEquals(0, asociacion.importadas());
+        assertTrue(guiaRepository.findByDocEntry(46999).isEmpty());
+        assertEquals(DecisionEnvio.GUIA, envio(NUMERO).getDecision());
+        // R-04 de la revisión de A-10b: la guía sí está marcada; lo que no calza es el documento.
+        String motivo = seguimientoDe(guiaDe(46310)).getMotivo();
+        assertTrue(motivo.contains("otro documento"), motivo);
+    }
+
+    @Test
+    void conImportarApagadoUnEnvioQueConfirmoBodegaSeTraeYSeAsocia() {
+        // R-01: confirmarlo en "Samex: revisar" es una decisión del jefe, como marcar la guía: no espera
+        // a que se encienda la importación.
+        EnvioPortal envio = envioGuia(NUMERO, 30004178L);
+        envio.decidir(DecisionEnvio.SIN_GUIA, "ningún número es una GD", List.of(), AHORA);
+        envio.confirmarPorBodega(List.of(312075L), AHORA);
+        envioPortalRepository.saveAndFlush(envio);
+        sapDevuelve(gd(46310, 312075, null));
+
+        Asociacion asociacion = sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA);
+
+        assertEquals(1, asociacion.importadas());
+        Guia guia = guiaDe(46310);
+        assertEquals(SAMEX, guia.getTransportista());
+        EnvioExterno seguimiento = seguimientoDe(guia);
+        assertEquals(ResultadoEnvio.ASOCIADO, seguimiento.getResultado());
+        assertTrue(seguimiento.isFijadoAMano());
+    }
+
+    @Test
+    void conImportarApagadoSiUnaDeLasGuiasDelEnvioNoEstaMarcadaNoSeAsociaNinguna() {
+        // A-06b: el envío entero o nada. Queda por asociar hasta que el jefe marque la otra.
+        Guia marcada = guiaSamexEnLaApp(46320, 311903, EMISION);
+        envioGuia(NUMERO, 311903L, 311904L);
+        sapDevuelve(gd(46320, 311903, "T"), gd(46321, 311904, null));
+
+        Asociacion asociacion = sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA);
+
+        assertEquals(0, asociacion.asociadas());
+        assertTrue(guiaRepository.findByDocEntry(46321).isEmpty());
+        assertEquals(DecisionEnvio.GUIA, envio(NUMERO).getDecision());
+        EnvioExterno seguimiento = envioExternoRepository.findByGuiaId(marcada.getId()).orElseThrow();
+        assertEquals(ResultadoEnvio.NO_ENCONTRADO, seguimiento.getResultado());
+        assertTrue(seguimiento.getMotivo().contains("311904"), seguimiento.getMotivo());
+    }
+
+    @Test
+    void conImportarApagadoUnEnvioFijadoPorBodegaSeRefrescaYPideSuPdf() {
+        // El lector no lo busca por número si viene en el informe: lo refresca el informe.
+        Guia guia = guiaSamexEnLaApp(46310, 312075, EMISION);
+        enviosExternos.fijarNumero(guia.getId(), NUMERO);
+        EnvioPortal envio = envioGuia(NUMERO, 30004178L);
+        envio.decidir(DecisionEnvio.SIN_GUIA, "ningún número es una GD", List.of(), AHORA);
+        envio.setEstadoPortal("Entregada");
+        envio.setFechaEntrega(Instant.parse("2026-11-25T14:30:00Z"));
+        envioPortalRepository.saveAndFlush(envio);
+
+        Asociacion asociacion = sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA);
+
+        assertEquals(List.of(NUMERO), asociacion.necesitanEvidencia());
+        EnvioExterno seguimiento = envioExternoRepository.findByGuiaId(guia.getId()).orElseThrow();
+        assertEquals(Instant.parse("2026-11-25T14:30:00Z"), seguimiento.getFechaEntrega());
+        assertTrue(seguimiento.isFijadoAMano());
+    }
+
+    // --- la guía marcada que ningún envío asocia: bodega la revisa ---
+    // Lo que antes dejaba la búsqueda por folio del lector, que A-10 retiró.
+
+    private EnvioExterno seguimientoDe(Guia guia) {
+        return envioExternoRepository.findByGuiaId(guia.getId()).orElseThrow();
+    }
+
+    private boolean revisar(Guia guia, Instant cuando) {
+        return enviosExternos.vistaBodega(SAMEX, cuando).envios().stream()
+                .filter(s -> s.guiaId().equals(guia.getId()))
+                .findFirst().orElseThrow().revisar();
+    }
+
+    @Test
+    void unaGuiaMarcadaSinEnvioQuedaNoEncontradaYSeRevisaALosDosDiasHabiles() {
+        Guia guia = guiaSamexEnLaApp(46310, 312075, EMISION);
+
+        sinImportar().asociar(SAMEX, List.of(), AHORA);
+        sinImportar().asociar(SAMEX, List.of(), AHORA.plusSeconds(3600));
+
+        EnvioExterno seguimiento = seguimientoDe(guia);
+        assertEquals(ResultadoEnvio.NO_ENCONTRADO, seguimiento.getResultado());
+        assertTrue(seguimiento.getMotivo().contains("312075"), seguimiento.getMotivo());
+        // Desde el primer informe que no la trajo; el siguiente solo dice que se volvió a mirar.
+        assertEquals(AHORA, seguimiento.getPrimeraBusqueda());
+        assertEquals(AHORA.plusSeconds(3600), seguimiento.getUltimaBusqueda());
+        // AHORA es martes: el miércoles va un día hábil, el jueves dos.
+        assertFalse(revisar(guia, AHORA.plus(Duration.ofDays(1))));
+        assertTrue(revisar(guia, AHORA.plus(Duration.ofDays(2))));
+    }
+
+    @Test
+    void conImportarEncendidoTambienSeAnotaLaMarcadaSinEnvio() {
+        Guia guia = guiaSamexEnLaApp(46310, 312075, EMISION);
+
+        asociar(AHORA);
+
+        assertEquals(ResultadoEnvio.NO_ENCONTRADO, seguimientoDe(guia).getResultado());
+    }
+
+    @Test
+    void siUnEnvioLaNombraPeroNoSeAsocioElMotivoDiceCualYPorQue() {
+        Guia guia = guiaSamexEnLaApp(46310, 312075, EMISION);
+        EnvioPortal envio = envioGuia(NUMERO, 312075L);
+        envio.decidir(DecisionEnvio.PROPUESTA, "la comuna TALCAHUANO no está en la dirección de la GD",
+                List.of(312075L), AHORA);
+        envioPortalRepository.saveAndFlush(envio);
+
+        sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA);
+
+        EnvioExterno seguimiento = seguimientoDe(guia);
+        assertEquals(ResultadoEnvio.NO_ENCONTRADO, seguimiento.getResultado());
+        assertTrue(seguimiento.getMotivo().contains(NUMERO), seguimiento.getMotivo());
+        assertTrue(seguimiento.getMotivo().contains("comuna TALCAHUANO"), seguimiento.getMotivo());
+    }
+
+    /** La GD 312075 quedó como propuesta en el envío NUMERO. */
+    private void propuestaDe312075() {
+        EnvioPortal propuesta = envioGuia(NUMERO, 312075L);
+        propuesta.decidir(DecisionEnvio.PROPUESTA, "la comuna TALCAHUANO no está en la dirección de la GD",
+                List.of(312075L), AHORA);
+        envioPortalRepository.saveAndFlush(propuesta);
+    }
+
+    @Test
+    void elMotivoPrefiereElEnvioCuyaGdEsEseFolioAlQueSoloTraeElNumero() {
+        // R-03: otro envío, más cerca de asociarse, trae el 312075 entre sus documentos por coincidencia
+        // (una OC, por ejemplo), pero su GD es otra. El de la guía es el que tiene la 312075 como GD.
+        Guia guia = guiaSamexEnLaApp(46310, 312075, EMISION);
+        EnvioPortal otro = envioGuia("999905000001", 311111L);
+        otro.setDocumentos(List.of("311111", "312075"));
+        envioPortalRepository.saveAndFlush(otro);
+        propuestaDe312075();
+
+        sinImportar().asociar(SAMEX, List.of(NUMERO, "999905000001"), AHORA);
+
+        String motivo = seguimientoDe(guia).getMotivo();
+        assertTrue(motivo.contains(NUMERO), motivo);
+        assertFalse(motivo.contains("999905000001"), motivo);
+    }
+
+    @Test
+    void entreLosEnviosConEsaGdGanaElQueQuedoMasCercaDeAsociarse() {
+        // R-03: uno que bodega descartó tiene número menor, pero el que importa es la propuesta.
+        Guia guia = guiaSamexEnLaApp(46310, 312075, EMISION);
+        EnvioPortal descartado = envioGuia("999905000001", 312075L);
+        descartado.decidir(DecisionEnvio.DESCARTADO, "bodega lo descartó", List.of(312075L), AHORA);
+        envioPortalRepository.saveAndFlush(descartado);
+        propuestaDe312075();
+
+        sinImportar().asociar(SAMEX, List.of(NUMERO, "999905000001"), AHORA);
+
+        String motivo = seguimientoDe(guia).getMotivo();
+        assertTrue(motivo.contains(NUMERO), motivo);
+        assertFalse(motivo.contains("999905000001"), motivo);
+    }
+
+    @Test
+    void siSapNoRespondeLaMarcadaDiceQueSeIntentaEnElInformeSiguiente() {
+        Guia guia = guiaSamexEnLaApp(46310, 312075, EMISION);
+        envioGuia(NUMERO, 312075L);
+        when(sapClient.fetchGuiasPorFolio(any(), anyBoolean())).thenThrow(new ResourceAccessException("SAP no responde"));
+
+        sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA);
+
+        String motivo = seguimientoDe(guia).getMotivo();
+        assertTrue(motivo.contains(NUMERO) && motivo.contains("SAP no respondió"), motivo);
+    }
+
+    @Test
+    void unNumeroFijadoPorBodegaQueLaBusquedaNoEncontroNoSeToca() {
+        // R-05: el problema es el número que fijó bodega, no el folio; y la última búsqueda ordena lo que
+        // el lector busca primero.
+        Guia guia = guiaSamexEnLaApp(46310, 312075, EMISION);
+        EnvioExterno fijado = new EnvioExterno(guia.getId(), SAMEX, 312075L, EMISION);
+        fijado.setNumero(OTRO_NUMERO);
+        fijado.setFijadoAMano(true);
+        fijado.setMotivo("SAMEX no tiene un envío con el número " + OTRO_NUMERO);
+        envioExternoRepository.saveAndFlush(fijado);
+
+        sinImportar().asociar(SAMEX, List.of(), AHORA);
+
+        EnvioExterno igual = seguimientoDe(guia);
+        assertEquals("SAMEX no tiene un envío con el número " + OTRO_NUMERO, igual.getMotivo());
+        assertEquals(EMISION, igual.getUltimaBusqueda());
+    }
+
+    @Test
+    void anotarSinEnvioNoPisaUnNumeroQueBodegaFijoEntreLaLecturaYLaEscritura() {
+        // R-02: la escritura es un UPDATE condicionado, no un save de lo que se leyó antes.
+        Guia guia = guiaSamexEnLaApp(46310, 312075, EMISION);
+        EnvioExterno leido = envioExternoRepository.saveAndFlush(new EnvioExterno(guia.getId(), SAMEX, 312075L, EMISION));
+        enviosExternos.fijarNumero(guia.getId(), NUMERO);
+
+        int anotadas = envioExternoRepository.anotarSinEnvio(leido.getId(), "no se encontró", AHORA);
+
+        assertEquals(0, anotadas);
+        EnvioExterno seguimiento = seguimientoDe(guia);
+        assertEquals(ResultadoEnvio.ASOCIADO, seguimiento.getResultado());
+        assertEquals(NUMERO, seguimiento.getNumero());
+    }
+
+    @Test
+    void siFallaAnotarLasSinEnvioLoAsociadoIgualPideSuPdf() {
+        // R-04: lo asociado ya quedó guardado y el lector necesita la lista de PDF; las sin envío se
+        // anotan en el informe siguiente.
+        guiaSamexEnLaApp(46310, 312075, EMISION);
+        EnvioPortal envio = envioGuia(NUMERO, 312075L);
+        envio.setFechaEntrega(Instant.parse("2026-11-25T14:30:00Z"));
+        envioPortalRepository.saveAndFlush(envio);
+        sapDevuelve(gd(46310, 312075, "T"));
+        doThrow(new IllegalStateException("la base rechazó el cambio"))
+                .when(enviosExternos).anotarSinEnvio(any(), any(), any());
+
+        Asociacion asociacion = asociar(AHORA, NUMERO);
+
+        assertEquals(List.of(NUMERO), asociacion.necesitanEvidencia());
+    }
+
+    @Test
+    void loAsociadoYLoQueQuedoEnConflictoNoLoCambiaElInforme() {
+        Guia asociada = yaAsociada();
+        Guia enConflicto = guiaSamexEnLaApp(46400, 312100, EMISION);
+        EnvioExterno conflicto = new EnvioExterno(enConflicto.getId(), SAMEX, 312100L, EMISION);
+        conflicto.setResultado(ResultadoEnvio.CONFLICTO);
+        conflicto.setMotivo("SAMEX tiene varios envíos con el folio 312100");
+        envioExternoRepository.saveAndFlush(conflicto);
+
+        sinImportar().asociar(SAMEX, List.of(), AHORA.plusSeconds(3600));
+
+        assertEquals(ResultadoEnvio.ASOCIADO, seguimientoDe(asociada).getResultado());
+        assertEquals(ResultadoEnvio.CONFLICTO, seguimientoDe(enConflicto).getResultado());
+        assertEquals("SAMEX tiene varios envíos con el folio 312100", seguimientoDe(enConflicto).getMotivo());
     }
 }

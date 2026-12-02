@@ -1,8 +1,10 @@
 # Plan: asociar cada envío de Samex con su guía
 
 Estado: en curso. Aprobado el 2026-12-01; la fase 0 cambió el diseño (ver "Resultado de la fase
-0") y el usuario aprobó el nuevo el mismo día. A-04 a A-10 hechas (con A-06b): el backend está completo y el lector ya corre desde el informe.
-Sigue la pantalla (A-11) y después las pruebas por etapas.
+0") y el usuario aprobó el nuevo el mismo día. A-04 a A-10 hechas (con A-06b y A-10b): el backend
+está completo y el lector ya corre desde el informe. El 2026-12-02 el usuario fijó el flujo: **el jefe
+marca SAMEX en el portal y el informe hace el resto** (A-10b). Sigue revisar el alcance de A-11 con
+ese flujo, y después las pruebas por etapas.
 Fecha: 2026-11-30 · Responsable: TI Calimport
 Plan padre: `integracion-samex.md`. Este plan cambia su D-06 y su fase 4 (ver "Cómo encaja con lo
 que existe").
@@ -268,7 +270,7 @@ otra GD no se cierra solo. Si falla la 1, la 2 o la 3, el envío queda "sin guí
 | `pendientes` | Solo las asociadas cuyo envío ya no está en la ventana |
 | `guardarEvidencia` | Busca todas las guías del envío y las cierra juntas |
 | `GuiaSyncService` y sus filtros | No cambian; la importación por folio usa `mapear` y `sincronizarDesdeSap`, sin los filtros |
-| `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS` | Puede seguir en `SAMEX`: esas guías entran por el informe cuando Samex tiene el envío |
+| `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS` | Vacía por defecto desde A-10b: las guías del pie SAMEX entran al portal y el jefe las marca |
 | "Fijar número" | Sigue; resuelve a mano el 3 % sin folio |
 | Bloque "Samex: revisar" | Suma los envíos sin guía y las propuestas |
 
@@ -682,6 +684,62 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     - [x] Una corrida en seco contra el portal real termina en 0.
   - **Cómo verificar**: `pytest -q` y `python -m app.job` con `DRY_RUN=true`.
 
+- [x] **A-10b El jefe marca SAMEX y el informe hace el resto** · S · Depende de: A-06, A-10 · Hecha
+  el 2026-12-02, aprobada por el usuario ("Sí, los dos").
+  - **Por qué**: el usuario fijó el flujo: cuando una GD de Samex aparece en el portal, el jefe le
+    pone despachador SAMEX y listo. Al revisarlo aparecieron tres huecos:
+    1. La sincronización saltaba las guías con pie SAMEX (`GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS`
+       valía `SAMEX` por defecto): el jefe no las veía.
+    2. Con `GUIAS_SAMEX_IMPORTAR=false` el informe no asociaba nada, ni las guías que el jefe ya había
+       marcado. Antes lo cubría la búsqueda por folio del lector, que A-10 retiró.
+    3. Por lo mismo, una guía marcada cuyo envío no aparece no llegaba nunca a "Samex: revisar": esa
+       marca nacía de las búsquedas por folio.
+  - **Qué**:
+    - `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS` queda vacía por defecto: las guías del pie SAMEX entran
+      pendientes al portal.
+    - `AsociacionEnviosService` asocia siempre. Con la importación apagada, solo los envíos cuyas GD
+      ya marcó el jefe; los demás ni se buscan en SAP y siguen por asociar (no pasan a propuesta),
+      así se asocian en el informe siguiente a que el jefe marque. `GUIAS_SAMEX_IMPORTAR` controla
+      solo traer GD y marcar guías.
+    - `EnviosExternosService.anotarSinEnvio`: en cada informe, la guía marcada que ningún envío
+      asoció queda `NO_ENCONTRADO` con el porqué ("el envío N nombra el folio, pero quedó como
+      propuesta…", o que el informe no trae su folio). A los 2 días hábiles, "Samex: revisar".
+  - **Criterios de aceptación**:
+    - [x] Con la importación apagada, la guía marcada se asocia y pide su PDF; una sin marcar no se
+      toca ni pasa a propuesta, y se asocia cuando el jefe la marca; una GD fuera de la app no se
+      trae ni se busca en SAP (tests).
+    - [x] Un envío de dos guías con una sin marcar no asocia ninguna (A-06b).
+    - [x] La marcada sin envío queda `NO_ENCONTRADO`, con el porqué, y se revisa a los 2 días
+      hábiles; lo asociado y lo que quedó en conflicto no se tocan (tests).
+    - [x] Si falla anotar las sin envío, lo asociado igual pide su PDF (R-04, test).
+  - **Revisión** (`revision-exhaustiva`): aprobar con cambios; corregido lo siguiente, con test:
+    - **R-01 (importante)**: con la importación apagada, un envío que bodega confirmó (A-07) quedaba
+      retenido sin que nadie lo viera. Ahora se trae y se marca igual: confirmar es una decisión del
+      jefe, como marcar la guía.
+    - **R-02**: `anotarSinEnvio` escribe con un UPDATE condicionado
+      (`EnvioExternoRepository.anotarSinEnvio`) y no pisa un "Fijar número" hecho entretanto.
+    - **R-03**: si varios envíos nombran el folio, el motivo nombra primero al que lo tiene como GD,
+      y entre ellos al que quedó más cerca de asociarse (un test por cada regla).
+    - **R-04**: una GD de SAP que es otro documento con el folio marcado ya no se informa como "no
+      está marcada".
+    - **R-05**: lo que fijó bodega y la búsqueda por número no encontró no se toca (ni su motivo ni
+      su última búsqueda, que ordena lo que el lector busca primero).
+    - **R-06**: la tabla "Cómo encaja" ya no dice que la variable puede seguir en `SAMEX`.
+    - **R-07**: tests del valor por defecto (`TransportistasExternosPorDefectoTest`) y del motivo
+      cuando SAP no responde.
+    - Sin cambio: la carrera de dos INSERT a la vez (bodega crea el seguimiento justo cuando corre el
+      informe) hace fallar esa anotación, que se reintenta en el informe siguiente.
+  - **Preguntas abiertas de la revisión**:
+    - P-01: ¿producción sincroniza las series 71 y 72? Si filtra la 11, con la importación apagada
+      esos envíos (~70 % en noviembre) no se asocian hasta que el jefe vea la guía.
+    - P-02: revisar el `.env` de `/gd/` y `/gd-prueba/`: la variable, `GUIAS_SAP_UDF_ESTADO` (la
+      marca desde SAP con `U_Despachador`) y `GUIAS_SAMEX_MODO` (con `cerrar`, las marcadas se
+      cierran desde la primera corrida).
+    - [x] Suite completa: 807 tests y 0 fallas. Se corrió en un worktree de la rama, porque otra
+      sesión estaba editando la sincronización en la carpeta compartida.
+  - **Ojo al desplegar**: si el `.env` de la VM define `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS=SAMEX`, hay
+    que vaciarla.
+
 ### Fase 3: frontend (repo `Frontend`)
 
 - [ ] **A-11 Samex: revisar, con envíos sin guía y propuestas** · M · Depende de: A-07
@@ -808,3 +866,11 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
   - en seco contra el portal real termina en 0, con 67 envíos en tres semanas;
   - pregunta 8 respondida: el detalle del envío trae los números de documento del informe entre sus
     referencias (8 de 8).
+- 2026-12-02: el usuario fijó el flujo: el jefe marca SAMEX en el portal y el informe hace el resto.
+  A-10b cierra los tres huecos que tenía:
+  - las guías del pie SAMEX no entraban al portal;
+  - con la importación apagada el informe no asociaba nada;
+  - la guía marcada sin envío no llegaba a "Samex: revisar".
+
+  A-11 se revisa con este flujo: la pantalla de propuestas sirve sobre todo si se enciende la
+  importación.
