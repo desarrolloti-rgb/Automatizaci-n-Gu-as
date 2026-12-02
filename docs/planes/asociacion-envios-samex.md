@@ -1,7 +1,8 @@
 # Plan: asociar cada envío de Samex con su guía
 
 Estado: en curso. Aprobado el 2026-12-01; la fase 0 cambió el diseño (ver "Resultado de la fase
-0") y el usuario aprobó el nuevo el mismo día. A-04 a A-09 hechas (con A-06b): el backend está completo y el lector ya lee el informe.
+0") y el usuario aprobó el nuevo el mismo día. A-04 a A-10 hechas (con A-06b): el backend está completo y el lector ya corre desde el informe.
+Sigue la pantalla (A-11) y después las pruebas por etapas.
 Fecha: 2026-11-30 · Responsable: TI Calimport
 Plan padre: `integracion-samex.md`. Este plan cambia su D-06 y su fase 4 (ver "Cómo encaja con lo
 que existe").
@@ -321,7 +322,8 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
    *Por defecto: se aplica la misma regla, solo si la guía está sincronizada (hecho en A-06b).*
 8. **¿El detalle del envío en el portal muestra el folio entre sus referencias?** La búsqueda por
    número (`registrar`) lo exige. Si no lo muestra, deja en `CONFLICTO` lo que el informe asoció.
-   *Por defecto: A-10 lo comprueba en seco contra el portal real.*
+   **Respondida en A-10 (2026-12-02): sí.** En 8 envíos de 8, cada número de documento del informe
+   está, exacto, entre las referencias del detalle.
 
 ## Riesgos
 
@@ -635,8 +637,32 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     - [x] Ningún campo personal llega al resultado (test).
   - **Cómo verificar**: `pytest -q` y `ruff check .`.
 
-- [ ] **A-10 La corrida nueva** · S · Depende de: A-04, A-09
-  - **Qué**: el job:
+- [x] **A-10 La corrida nueva** · S · Depende de: A-04, A-09 · Hecha el 2026-12-02, en el repo
+  `samex`, commit `1b805a1` (rama `main`).
+  - **Resultado**:
+    - `job.correr` baja el informe, lo manda (`BackendGuias.informe`, con `InformeProcesado` como
+      respuesta) y busca por número solo las asociadas cuyo envío ya no viene en el informe, hasta
+      `MAX_FOLIOS_POR_CORRIDA`. Un PDF que piden el backend y la búsqueda se sube una vez.
+    - Variables nuevas del lector: `SAMEX_DIAS_INFORME` (21) y `GUIAS_TIMEOUT_INFORME` (300 s).
+      `ErrorBackend` lleva el código HTTP, y así el job distingue el 409.
+    - `pytest`: 54 tests y 0 fallas; `ruff` limpio.
+    - **En seco contra el portal real** (2026-12-02): termina en 0. Tres semanas, 67 envíos: 59 de
+      Santiago, 4 de Puerto Montt, 3 de Concepción y 1 de Antofagasta; 55 entregados; ninguno sin
+      número de documento.
+    - **Pregunta 8, respondida**: sí. En 8 envíos de Santiago, cada número de documento del informe
+      está, exacto, entre las referencias del detalle, y la entrega coincide. La búsqueda por número
+      no va a dejar en `CONFLICTO` lo que el informe asoció.
+  - **Decisiones**:
+    - **Se retiran `FOLIOS` y la búsqueda por folio**: ninguna guía se busca por su folio. La que no
+      tiene envío la asocia el informe cuando Samex lo tenga. Un test lo fija: el portal simulado
+      falla si se le busca por otra cosa que el número.
+    - `MAX_FOLIOS_POR_CORRIDA` queda con su nombre, para no tocar el job desplegado, pero ahora es
+      el tope de las búsquedas por número.
+    - Sin `GUIAS_API_URL` y fuera de seco, la corrida termina en 1 antes de entrar al portal.
+    - En seco solo se muestran conteos: ni números de envío ni comunas.
+    - El tiempo cabe en los 900 s del job: hasta 240 s del informe, más 300 s del POST. Si ese POST
+      vence, el reintento recibe 409 y la corrida termina en 0.
+  - **Qué** (lo planificado): el job:
     1. baja el informe de los últimos `SAMEX_DIAS_INFORME` días;
     2. lo manda a `informe`;
     3. busca por número las `pendientes` que quedaron fuera de la ventana;
@@ -650,10 +676,10 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     - Un 409 de `informe` es "ya hay uno procesándose": la corrida termina en 0 con aviso, sin
       alerta.
   - **Criterios de aceptación**:
-    - [ ] Un 409 de `informe` termina la corrida en 0 (test).
-    - [ ] Tests con `httpx.MockTransport` para `informe`.
-    - [ ] Los tres caminos de salida siguen probados.
-    - [ ] Una corrida en seco contra el portal real termina en 0.
+    - [x] Un 409 de `informe` termina la corrida en 0 (test).
+    - [x] Tests con `httpx.MockTransport` para `informe`.
+    - [x] Los tres caminos de salida siguen probados.
+    - [x] Una corrida en seco contra el portal real termina en 0.
   - **Cómo verificar**: `pytest -q` y `python -m app.job` con `DRY_RUN=true`.
 
 ### Fase 3: frontend (repo `Frontend`)
@@ -777,3 +803,8 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
 - 2026-12-01: primer commit del repo `samex` (`7f1e61b`, `main`, sin remoto): el lector entero (lo del
   23-11 y A-09), los spikes sin `spike/salida` y 52 tests. Revisado antes de commitear: sin secretos ni
   datos de clientes.
+- 2026-12-02: A-10 hecha y commiteada en el repo `samex` (`1b805a1`, `main`):
+  - la corrida parte del informe y ya no busca guías por folio (se retira `FOLIOS`);
+  - en seco contra el portal real termina en 0, con 67 envíos en tres semanas;
+  - pregunta 8 respondida: el detalle del envío trae los números de documento del informe entre sus
+    referencias (8 de 8).
