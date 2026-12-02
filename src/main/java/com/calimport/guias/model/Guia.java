@@ -188,6 +188,22 @@ public class Guia {
     @Column(nullable = false)
     private boolean sincronizada = true;
 
+    // --- Las que trae el informe de un transportista externo (A-16) ---
+
+    /**
+     * La trajo a la app el informe del transportista (plan {@code asociacion-envios-samex}), no la
+     * sincronización: en la práctica, una de las series 71 y 72 que despachó Santiago. Solo éstas se
+     * pueden quitar del portal; una de la sincronización volvería con la sincronización siguiente.
+     */
+    @Column(nullable = false)
+    private boolean traidaPorInforme;
+
+    /**
+     * Cuándo bodega la quitó del portal porque no le corresponde; null = está en el portal. La fila
+     * no se borra: el aviso a SAP se reintenta a partir de ella.
+     */
+    private Instant quitadaEn;
+
     // --- Correo de despacho al cliente ---
 
     /**
@@ -465,6 +481,22 @@ public class Guia {
 
     public void setMotivoRechazo(String motivoRechazo) {
         this.motivoRechazo = motivoRechazo;
+    }
+
+    public boolean isTraidaPorInforme() {
+        return traidaPorInforme;
+    }
+
+    public void setTraidaPorInforme(boolean traidaPorInforme) {
+        this.traidaPorInforme = traidaPorInforme;
+    }
+
+    public Instant getQuitadaEn() {
+        return quitadaEn;
+    }
+
+    public void setQuitadaEn(Instant quitadaEn) {
+        this.quitadaEn = quitadaEn;
     }
 
     public boolean isSincronizada() {

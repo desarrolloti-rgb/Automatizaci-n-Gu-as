@@ -437,6 +437,18 @@ public class GuiaService {
     }
 
     /**
+     * La guía la trajo a la app el informe de un transportista externo, no la sincronización (A-16
+     * del plan {@code asociacion-envios-samex}): bodega la puede quitar del portal si no le
+     * corresponde. No cambia nada de lo que se le cuenta a SAP.
+     */
+    @Transactional
+    public Guia marcarTraidaPorInforme(Long id) {
+        Guia guia = obtenerPorId(id);
+        guia.setTraidaPorInforme(true);
+        return guiaRepository.save(guia);
+    }
+
+    /**
      * El informe del transportista externo muestra que la guía salió con él (plan
      * {@code asociacion-envios-samex}): queda marcada como si bodega lo hubiera elegido en la app
      * ({@link #definirTransportista}), pero recibida a la hora en que el transportista creó el

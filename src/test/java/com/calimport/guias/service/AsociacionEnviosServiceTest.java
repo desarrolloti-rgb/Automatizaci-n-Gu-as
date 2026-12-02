@@ -167,6 +167,9 @@ class AsociacionEnviosServiceTest {
         assertTrue(guia.isRecibidaPorRepartidor());
         // Recibida cuando Samex creó el envío, no cuando la app se enteró.
         assertEquals(EMISION, guia.getFechaRecepcionRepartidor());
+        // A-16a: la trajo el informe, así que bodega la puede quitar del portal; está en el portal.
+        assertTrue(guia.isTraidaPorInforme());
+        assertNull(guia.getQuitadaEn());
         // A SAP va T con SAMEX, por el empuje de siempre.
         assertFalse(guia.isSincronizada());
         Map<String, Object> patch = EstadoLogistico.cuerpoPatch(guia, null, null);
@@ -212,6 +215,8 @@ class AsociacionEnviosServiceTest {
         assertEquals(ResultadoEnvio.ASOCIADO, seguimiento.getResultado());
         assertEquals(NUMERO, seguimiento.getNumero());
         assertEquals(marcada, guiaRepository.findById(guia.getId()).orElseThrow().getFechaRecepcionRepartidor());
+        // A-16a: estaba en el portal antes del informe; no es una que el informe haya traído.
+        assertFalse(guiaRepository.findById(guia.getId()).orElseThrow().isTraidaPorInforme());
     }
 
     @Test
@@ -723,6 +728,20 @@ class AsociacionEnviosServiceTest {
         EnvioExterno seguimiento = envioExternoRepository.findByGuiaId(guia.getId()).orElseThrow();
         assertEquals(Instant.parse("2026-11-25T14:30:00Z"), seguimiento.getFechaEntrega());
         assertTrue(seguimiento.isFijadoAMano());
+    }
+
+    @Test
+    void unaGdQueBodegaConfirmoYElInformeTrajoTambienQuedaComoTraidaPorElInforme() {
+        // A-16a: la confirmó bodega, pero la trajo el informe: también se puede quitar del portal.
+        EnvioPortal envio = envioGuia(NUMERO, 30004178L);
+        envio.decidir(DecisionEnvio.SIN_GUIA, "ningún número es una GD", List.of(), AHORA);
+        envio.confirmarPorBodega(List.of(312075L), AHORA);
+        envioPortalRepository.saveAndFlush(envio);
+        sapDevuelve(gd(46310, 312075, null));
+
+        sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA);
+
+        assertTrue(guiaDe(46310).isTraidaPorInforme());
     }
 
     // --- la guía marcada que ningún envío asocia: bodega la revisa ---

@@ -374,6 +374,8 @@ public class AsociacionEnviosService {
                     resultado.aPropuesta(envio, "la GD folio " + revisada.folio() + " no se pudo traer de SAP", ahora);
                     return;
                 }
+                // A-16: la que trae el informe la puede quitar bodega del portal si no le corresponde.
+                guia = guiaService.marcarTraidaPorInforme(guia.getId());
                 resultado.importadas++;
             }
             try {

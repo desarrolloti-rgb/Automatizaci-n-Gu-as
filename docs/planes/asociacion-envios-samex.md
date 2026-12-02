@@ -340,6 +340,8 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
 | El informe tarda o el portal se cae | Media | Bajo | La corrida termina en 0 con aviso y se reintenta la hora siguiente |
 | Comunas escritas distinto ("TILTIL", "TIL TIL") | Media | Bajo | Van a bodega como propuesta; se agregan alias si se repiten |
 | Una GD de otra serie que la app no sabe mostrar (dirección, pie) | Baja | Bajo | Pasa por el mismo `mapear` que las de la serie 11 |
+| **Migraciones en dos ramas**: `fix/sync-guias-cerradas` trae V20 y esta rama V16 a V19. Si una base recibe V20 primero, Flyway rechaza después V16 a V19 (están debajo de la última aplicada) y la app no arranca | Media | Alto | Juntar las dos ramas antes de desplegar cualquiera y desplegarlas juntas; si V20 ya se aplicó en alguna base, renumerar las de esta rama por encima. Visto el 2026-12-02 |
+| El jefe quita una guía que sí correspondía (A-16) | Baja | Bajo | Confirmar su envío en "Samex: revisar" la devuelve al portal |
 
 **Costo**: ninguno nuevo. Un informe por corrida reemplaza las búsquedas por guía, y no hay IA.
 
@@ -817,21 +819,82 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     - [ ] Las primeras 10 guías cerradas tienen el PDF correcto, la hora de Samex y `E` en SAP.
 
 - [ ] **A-16 Quitar del portal una guía que trajo el informe** · M · Depende de: A-10c · Va antes de
-  encender `GUIAS_SAMEX_IMPORTAR` en producción (A-13, paso 4)
+  encender `GUIAS_SAMEX_IMPORTAR` en producción (A-13, paso 4). Diseño del 2026-12-02, **por
+  aprobar**: toca migración, contrato con el frontend y lo que se manda a SAP.
   - **Por qué**: el usuario aceptó importar las GD de las series 71 y 72 que salen desde Santiago,
-    con la condición de poder sacar del portal las que no le corresponden a esta bodega. Hoy no hay
-    cómo: una guía no se borra ni se oculta.
-  - **Qué** (a confirmar con el usuario antes de programar; toca migración, contrato y SAP):
-    - V21: la guía guarda que la trajo el informe y, si bodega la quita, cuándo.
-    - `POST /api/guias/{id}/quitar`, solo `JEFE_BODEGA`, solo para una pendiente que trajo el informe.
-      En SAP vuelve a `P` sin despachador, como estaba antes de importarla (por el empuje de siempre,
-      por eso la fila no se borra). El envío queda `DESCARTADO`, así el informe siguiente no la
-      vuelve a traer. La guía deja de aparecer en las listas.
-    - En el frontend, el botón "Quitar del portal" en las guías que llegaron por el informe.
-  - **Criterios de aceptación**:
-    - [ ] Una guía quitada no aparece en `GET /api/guias` ni vuelve con el informe siguiente.
-    - [ ] SAP recibe `P` sin `U_Despachador`.
-    - [ ] Una guía que no trajo el informe, o una resuelta, es 409; un repartidor, 403.
+    con la condición de poder sacar del portal las que no le corresponden a esta bodega. Hoy una guía
+    no se borra ni se oculta.
+  - **Criterio de éxito**: el jefe saca del portal, con un botón, una guía que el informe trajo por
+    error; no vuelve con el informe siguiente, y SAP queda como antes de importarla (`P`, sin
+    despachador).
+  - **Decisiones**:
+    - **D-16a Se oculta, no se borra.** Opciones: borrar la fila, u ocultarla con una marca. Se oculta
+      (`quitada_en`): el aviso a SAP lo reintenta el `@Scheduled` a partir de la fila, y sin ella la
+      `P` no llegaría si SAP está caído. Además la importación es idempotente por `DocEntry`: con la
+      fila presente, un envío nuevo que la nombre la encuentra y no la vuelve a traer (D-16d).
+    - **D-16b Solo las que trajo el informe** (`traida_por_informe`, que se marca al importarla en
+      `AsociacionEnviosService`). Opciones: cualquier guía pendiente, o una columna `origen` con
+      todos los orígenes. Se elige la marca simple: es lo que pidió el usuario, y quitar una de la
+      sincronización no sirve de nada, porque la sincronización la trae de nuevo.
+    - **D-16c SAP, por el camino de siempre.** Quitar primero la desmarca como "Despacho externo:
+      ninguno" (`definirTransportista(id, null)`): `P` sin `U_Despachador`, `sincronizada = false`
+      y el reintento de siempre. Queda `P` y no vacío, como estaba: la importación solo trae GD con
+      `U_EstadoLog` vacío o `P` (`motivoParaNoTraer`), y la app no escribe vacío.
+    - **D-16d El informe no la vuelve a tocar.**
+      - Su seguimiento (`envio_externo`) se borra, y su envío pasa a `DESCARTADO`, con el motivo
+        "bodega quitó del portal la guía folio F". Un envío de varias guías también: las otras siguen
+        asociadas y se refrescan, porque el refresco y el PDF no miran la decisión del envío.
+      - Un envío nuevo que la nombre la encuentra en la app, quitada: `motivoParaNoTocar` dice
+        "bodega la quitó del portal" y el envío va a propuesta.
+      - **Deshacer**: si bodega confirma ese envío en "Samex: revisar" (A-07), la guía vuelve al
+        portal, marcada y asociada. Así no hace falta otro botón.
+    - **D-16e Fuera de las listas, no de la base.** `GET /api/guias` no las trae, ni al jefe ni al
+      repartidor; `GET /api/guias/{id}` sí, con `quitadaEn`, para poder explicar qué pasó. Cualquier
+      cambio sobre una quitada (repartidor, transportista, horario, dirección, entrega) es 409: se
+      revisa en `GuiaService.obtenerPendiente`, por donde pasan todos.
+  - **Contrato nuevo**:
+    - `POST /api/guias/{id}/quitar`, sin cuerpo, solo `JEFE_BODEGA`. Responde la guía. 409 si no la
+      trajo el informe, no está pendiente o tiene repartidor; quitar una ya quitada no hace nada y
+      responde 200. Repartidor: 403.
+    - `Guia` suma `traidaPorInforme` (boolean) y `quitadaEn` (instante o null). Ningún campo cambia
+      de nombre.
+  - **Tareas**:
+    - [x] **A-16a La marca y la migración** · S · Hecha el 2026-12-02, después de juntar
+      `fix/sync-guias-cerradas` en esta rama (merge `09d6a39`, sin conflictos, 816 tests).
+      - V21: `guia.traida_por_informe boolean not null default false` y `guia.quitada_en timestamptz`.
+        Ninguna guía actual la trajo el informe: la importación nunca estuvo encendida.
+      - `AsociacionEnviosService` marca la guía que trae (también la que confirmó bodega), con
+        `GuiaService.marcarTraidaPorInforme`.
+      - Criterios:
+        - [x] La importada queda marcada, también la que confirmó bodega; la que ya estaba en el
+          portal no (tests en `AsociacionEnviosServiceTest`, que fallaban antes del cambio).
+        - [x] La app arranca con `ddl-auto=validate` (los tests con contexto de Spring).
+      - `quitada_en` todavía no la usa nadie: es de A-16b.
+    - [ ] **A-16b Quitar** · M · Depende de: A-16a
+      - `GuiaService.quitarDelPortal`, el endpoint, las listas sin quitadas, el 409 en
+        `obtenerPendiente`, el envío descartado y el seguimiento borrado; D-16d en
+        `AsociacionEnviosService`.
+      - Criterios (tests):
+        - [ ] Una quitada no aparece en `GET /api/guias` con ningún filtro y sí por id.
+        - [ ] SAP recibe `P` sin `U_Despachador` (`EstadoLogistico.cuerpoPatch`).
+        - [ ] El informe siguiente no la trae ni la marca; un envío nuevo que la nombra va a
+          propuesta; confirmado por bodega, vuelve al portal asociada.
+        - [ ] En un envío de dos guías, quitar una deja la otra asociada y su PDF la cierra.
+        - [ ] 409: no la trajo el informe, resuelta, con repartidor, y cualquier cambio sobre una
+          quitada. 403 al repartidor (`@PreAuthorize`).
+      - Documentar en `CLAUDE.md`: el endpoint, la tabla de roles y el comportamiento.
+    - [ ] **A-16c El botón** (repo `Frontend`) · S · Depende de: A-16b
+      - `Guia` en `core/models/guia.model.ts`, la llamada en `core/services/guias.service.ts` y, en la
+        tabla de bodega (`features/bodega/bodega.component.ts`), "Quitar del portal" con confirmación
+        solo en las pendientes que trajo el informe, que además dicen "Llegó por el informe de Samex".
+      - Criterios: spec de cuándo se muestra el botón; quitar recarga la tabla; `pnpm test` y el build.
+  - **Preguntas, con su respuesta por defecto**:
+    1. ¿Solo las que trajo el informe? *Por defecto: sí (D-16b).*
+    2. ¿Hace falta un botón para deshacer? *Por defecto: no; se confirma el envío en "Samex: revisar".*
+    3. ¿Se pide un motivo al quitar? *Por defecto: no; el envío descartado dice qué guía se quitó.*
+    4. ¿Las quitadas se ven en algún lado? *Por defecto: no en las listas; sí por id.*
+  - **Antes de A-16a**: juntar esta rama con `fix/sync-guias-cerradas`, que trae V20, para que V21
+    quede encima de las dos (ver el riesgo de las migraciones).
 
 ### Fase 5: opcional
 
@@ -927,3 +990,7 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
   poder sacar del portal las que no correspondan:
   - A-10c hecha: la importación trae solo lo que el portal no tiene; lo del portal lo marca el jefe;
   - A-16 nueva, "Quitar del portal", antes de encender la importación.
+- 2026-12-02: A-10c commiteada (`6a2c13c`). Diseño de A-16 ("Quitar del portal"), por aprobar: se oculta
+  y no se borra, solo las que trajo el informe, SAP vuelve a `P` por el camino de siempre, el envío
+  queda descartado y confirmarlo en "Samex: revisar" la devuelve. Riesgo nuevo: las migraciones de
+  esta rama (V16 a V19) y la V20 de `fix/sync-guias-cerradas` tienen que desplegarse juntas.
