@@ -37,12 +37,15 @@ import tools.jackson.databind.JsonNode;
  * transportista y la asocia al envío (A-06 del plan {@code asociacion-envios-samex}). También refresca
  * el estado y la fecha de entrega de las guías ya asociadas, y dice qué PDF faltan.
  *
- * <p>Con {@code guias.samex.importar} apagado ({@code GUIAS_SAMEX_IMPORTAR}, el valor por defecto) solo
- * asocia las guías que bodega ya marcó con el transportista: el jefe decide que una guía va por Samex,
- * y el informe hace el resto. Encendido, además trae de SAP las GD que no están en la app y marca las
- * que nadie marcó: eso es nuevo (GD de otras series, T en SAP) y primero se mira en sombra. Un envío
- * que bodega confirmó en "Samex: revisar" (A-07) se trae y se marca igual: esa decisión ya la tomó
- * el jefe. La decisión de A-05 queda anotada igual.
+ * <p><b>Lo que está en el portal lo marca el jefe; lo que no está, lo trae la importación.</b> El
+ * informe asocia las guías que bodega ya marcó con el transportista: el jefe decide que una guía va
+ * por Samex, y el informe hace el resto. Una guía del portal sin marcar espera al jefe, también con la
+ * importación encendida (A-10c). Con {@code guias.samex.importar} encendido
+ * ({@code GUIAS_SAMEX_IMPORTAR}, apagado por defecto) además trae de SAP las GD que el portal no
+ * tiene, que en la práctica son las de las series 71 y 72 que despachó Santiago (la sincronización
+ * solo trae la 11), y las marca: eso escribe T en documentos de otras sucursales y primero se mira en
+ * sombra. Un envío que bodega confirmó en "Samex: revisar" (A-07) se trae y se marca siempre: esa
+ * decisión ya la tomó el jefe. La decisión de A-05 queda anotada igual.
  *
  * <p>Las guías marcadas que ningún envío asoció quedan como no encontradas, con el porqué, para que
  * bodega las revise ({@link EnviosExternosService#anotarSinEnvio}).
@@ -345,17 +348,19 @@ public class AsociacionEnviosService {
             }
             revisadas.add(new Revisada(folio, fila, guia));
         }
-        if (!importar && !envio.isConfirmadoPorBodega()) {
-            // Traer o marcar una guía es de la importación: apagada, lo decide el jefe.
+        // Lo que confirmó bodega se trae y se marca siempre: esa decisión ya la tomó el jefe (R-01).
+        if (!envio.isConfirmadoPorBodega()) {
             for (Revisada revisada : revisadas) {
-                if (revisada.guia() == null) {
-                    // El folio está marcado en la app, pero en SAP es de otro documento (revisión R-04).
-                    resultado.retener(envio, "en SAP la GD folio " + revisada.folio()
-                            + " es otro documento que la guía de la app");
+                if (revisada.guia() != null && revisada.guia().getTransportista() == null) {
+                    // Está en el portal y el jefe no la marcó: la marca él, aunque se importe (A-10c).
+                    resultado.retener(envio, sinMarcar(transportista, revisada.folio()));
                     return;
                 }
-                if (revisada.guia().getTransportista() == null) {
-                    resultado.retener(envio, sinMarcar(transportista, revisada.folio()));
+                if (revisada.guia() == null && !importar) {
+                    // Traer una GD que el portal no tiene es de la importación. Si el folio pasó el filtro
+                    // de las marcadas, en SAP es de otro documento (revisión R-04).
+                    resultado.retener(envio, "en SAP la GD folio " + revisada.folio()
+                            + " es otro documento que la guía de la app");
                     return;
                 }
             }

@@ -1,10 +1,11 @@
 # Plan: asociar cada envío de Samex con su guía
 
 Estado: en curso. Aprobado el 2026-12-01; la fase 0 cambió el diseño (ver "Resultado de la fase
-0") y el usuario aprobó el nuevo el mismo día. A-04 a A-10 hechas (con A-06b y A-10b): el backend
-está completo y el lector ya corre desde el informe. El 2026-12-02 el usuario fijó el flujo: **el jefe
-marca SAMEX en el portal y el informe hace el resto** (A-10b). Sigue revisar el alcance de A-11 con
-ese flujo, y después las pruebas por etapas.
+0") y el usuario aprobó el nuevo el mismo día. A-04 a A-10 hechas (con A-06b, A-10b y A-10c): el
+backend está completo y el lector ya corre desde el informe. El 2026-12-02 el usuario fijó el flujo:
+**el jefe marca SAMEX en el portal y el informe hace el resto** (A-10b), y **la importación trae las
+GD de las series 71 y 72 que despachó Santiago** (A-10c). Antes de encenderla va "Quitar del portal"
+(A-16). Sigue revisar el alcance de A-11 con ese flujo, y después las pruebas por etapas.
 Fecha: 2026-11-30 · Responsable: TI Calimport
 Plan padre: `integracion-samex.md`. Este plan cambia su D-06 y su fase 4 (ver "Cómo encaja con lo
 que existe").
@@ -304,7 +305,8 @@ otra GD no se cierra solo. Si falla la 1, la 2 o la 3, el envío queda "sin guí
    *Por defecto: `Series eq 11`, según `CLAUDE.md`.*
 2. **¿Pueden entrar a la app, marcadas SAMEX y con `T`/`E` en SAP, las GD de Antofagasta (71) y
    Concepción (72) que salen por Samex desde Santiago?** Son el 70 % de los envíos.
-   *Por defecto: sí.*
+   **Respondida por el usuario el 2026-12-02: sí, si salen desde Santiago; las que no correspondan se
+   sacan del portal** (A-10c y A-16).
 3. **¿Y los envíos que Samex recibe en otras agencias (Concepción, Puerto Montt)?**
    *Por defecto: no; se cuentan y se ignoran.*
 4. **¿Una guía que aparece en el informe de Samex queda marcada SAMEX sola (D-04)?**
@@ -729,16 +731,44 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
       cuando SAP no responde.
     - Sin cambio: la carrera de dos INSERT a la vez (bodega crea el seguimiento justo cuando corre el
       informe) hace fallar esa anotación, que se reintenta en el informe siguiente.
-  - **Preguntas abiertas de la revisión**:
-    - P-01: ¿producción sincroniza las series 71 y 72? Si filtra la 11, con la importación apagada
-      esos envíos (~70 % en noviembre) no se asocian hasta que el jefe vea la guía.
-    - P-02: revisar el `.env` de `/gd/` y `/gd-prueba/`: la variable, `GUIAS_SAP_UDF_ESTADO` (la
-      marca desde SAP con `U_Despachador`) y `GUIAS_SAMEX_MODO` (con `cerrar`, las marcadas se
-      cierran desde la primera corrida).
+  - **Preguntas de la revisión, respondidas leyendo el `.env` de la VM (2026-12-02)**:
+
+    | Variable | `/gd/` | `/gd-prueba/` |
+    |---|---|---|
+    | `GUIAS_SYNC_FILTRO_EXTRA` | `Series eq 11` | `Series eq 11` |
+    | `GUIAS_SAP_UDF_ESTADO` | `true` | `true` |
+    | `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS` | sin definir | vacía |
+    | `GUIAS_SAMEX_MODO` | sin definir (`registrar`) | `cerrar` |
+    | `GUIAS_SAMEX_IMPORTAR` | sin definir (`false`) | sin definir (`false`) |
+
+    - **P-01: producción no sincroniza las series 71 y 72.** Con la importación apagada, esos envíos
+      (~70 % en noviembre) no se asocian ni se ven: el jefe no tiene esas guías en el portal.
+      **El usuario decidió importarlas** si salen desde Santiago (A-10c), con la importación
+      encendida después de la sombra y de A-16.
+    - **P-02**: en producción la variable no está definida, así que al desplegar esta rama las guías
+      del pie SAMEX de la serie 11 entran al portal sin tocar el `.env`, y con `GUIAS_SAP_UDF_ESTADO`
+      en `true` empieza a valer la marca desde SAP con `U_Despachador = SAMEX`. Producción está en
+      `registrar` y el lector no tiene job contra `/gd/` (Samex T-23): nada se cierra solo. **Prueba
+      está en `cerrar`**: si su job corre sin `DRY_RUN`, cierra las guías marcadas que el informe
+      asocie (con los folios de TEST, en la práctica ninguna).
     - [x] Suite completa: 807 tests y 0 fallas. Se corrió en un worktree de la rama, porque otra
       sesión estaba editando la sincronización en la carpeta compartida.
-  - **Ojo al desplegar**: si el `.env` de la VM define `GUIAS_SYNC_TRANSPORTISTAS_EXTERNOS=SAMEX`, hay
-    que vaciarla.
+  - **Al desplegar**: no hay que tocar el `.env` (ver P-02).
+
+- [x] **A-10c La importación trae lo que el portal no tiene** · S · Depende de: A-10b · Hecha el
+  2026-12-02, aprobada por el usuario ("Sí, así").
+  - **Por qué**: el usuario decidió importar las GD de las series 71 y 72 que Samex despacha desde
+    Santiago (pregunta 2). La importación además marcaba sola las guías de la serie 11 que el jefe ya
+    ve en el portal, contra la regla de A-10b: lo que está en el portal lo marca el jefe.
+  - **Qué**: con `GUIAS_SAMEX_IMPORTAR=true`, el informe trae y marca solo las GD que el portal no
+    tiene; una guía del portal sin marcar espera al jefe, con la importación encendida o apagada. Lo
+    que bodega confirmó en "Samex: revisar" se trae y se marca siempre (R-01 de A-10b). Que el envío
+    salió desde Santiago ya lo controla `GUIAS_SAMEX_AGENCIAS_ORIGEN`.
+  - **Criterios de aceptación**:
+    - [x] Con la importación encendida, una guía del portal sin marcar no se marca, el envío sigue
+      por asociar, y se asocia cuando el jefe la marca (test).
+    - [x] Un envío con una guía del portal sin marcar no trae la otra (A-06b, test).
+    - [x] La GD que el portal no tiene se sigue trayendo y marcando (los tests de A-06).
 
 ### Fase 3: frontend (repo `Frontend`)
 
@@ -771,7 +801,8 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     2. Configurar `GUIAS_SAMEX_IMPORTAR=false` y `GUIAS_SAMEX_MODO=registrar`, con el job sin
        `DRY_RUN`.
     3. Durante 1 semana, revisar lo anotado.
-    4. Después, `GUIAS_SAMEX_IMPORTAR=true` otra semana, todavía en `registrar`.
+    4. Después, con A-16 desplegada, `GUIAS_SAMEX_IMPORTAR=true` otra semana, todavía en
+       `registrar`.
   - **Criterios de aceptación**:
     - [ ] Al menos el 90 % de los envíos a clientes desde Santiago en `GUIA`
       (`select decision, count(*) from envio_portal group by 1`).
@@ -784,6 +815,23 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
     una asociación mientras la guía siga pendiente.
   - **Criterios de aceptación**:
     - [ ] Las primeras 10 guías cerradas tienen el PDF correcto, la hora de Samex y `E` en SAP.
+
+- [ ] **A-16 Quitar del portal una guía que trajo el informe** · M · Depende de: A-10c · Va antes de
+  encender `GUIAS_SAMEX_IMPORTAR` en producción (A-13, paso 4)
+  - **Por qué**: el usuario aceptó importar las GD de las series 71 y 72 que salen desde Santiago,
+    con la condición de poder sacar del portal las que no le corresponden a esta bodega. Hoy no hay
+    cómo: una guía no se borra ni se oculta.
+  - **Qué** (a confirmar con el usuario antes de programar; toca migración, contrato y SAP):
+    - V21: la guía guarda que la trajo el informe y, si bodega la quita, cuándo.
+    - `POST /api/guias/{id}/quitar`, solo `JEFE_BODEGA`, solo para una pendiente que trajo el informe.
+      En SAP vuelve a `P` sin despachador, como estaba antes de importarla (por el empuje de siempre,
+      por eso la fila no se borra). El envío queda `DESCARTADO`, así el informe siguiente no la
+      vuelve a traer. La guía deja de aparecer en las listas.
+    - En el frontend, el botón "Quitar del portal" en las guías que llegaron por el informe.
+  - **Criterios de aceptación**:
+    - [ ] Una guía quitada no aparece en `GET /api/guias` ni vuelve con el informe siguiente.
+    - [ ] SAP recibe `P` sin `U_Despachador`.
+    - [ ] Una guía que no trajo el informe, o una resuelta, es 409; un repartidor, 403.
 
 ### Fase 5: opcional
 
@@ -874,3 +922,8 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
 
   A-11 se revisa con este flujo: la pantalla de propuestas sirve sobre todo si se enciende la
   importación.
+- 2026-12-02: A-10b commiteada (`b3a9602`). Leído el `.env` de la VM: producción solo sincroniza la
+  serie 11. El usuario decidió importar las GD de las series 71 y 72 que salen desde Santiago, y
+  poder sacar del portal las que no correspondan:
+  - A-10c hecha: la importación trae solo lo que el portal no tiene; lo del portal lo marca el jefe;
+  - A-16 nueva, "Quitar del portal", antes de encender la importación.

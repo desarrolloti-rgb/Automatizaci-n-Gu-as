@@ -395,13 +395,17 @@ Samex, descrito en `../samex/docs/portal.md`):
     2. `ClasificacionEnviosService` busca en SAP las GD de los envíos nuevos y decide
        (`DecisionEnvio`). Lo hace por folio (`SapClient.fetchGuiasPorFolio`), de cualquier serie,
        abierta o cerrada, solo números de 32 bits y en lotes de 15.
-    3. `AsociacionEnviosService` asocia el envío a su guía. Con `GUIAS_SAMEX_IMPORTAR=false`, el
-       defecto, solo si el jefe ya marcó SAMEX la guía de cada folio: las demás ni se buscan en SAP,
-       y el envío queda por asociar (no pasa a propuesta) hasta el informe siguiente a que la
-       marquen. Con `true`, además trae la GD que no está en la app
-       (`GuiaSyncService.importarSinFiltros`) y marca SAMEX la que nadie marcó, recibida a la hora
-       del envío (`T` a SAP). **Un envío que bodega confirmó en "Samex: revisar" se trae y se marca
-       aunque la importación esté apagada**: esa decisión ya la tomó el jefe.
+    3. `AsociacionEnviosService` asocia el envío a su guía. **Lo que está en el portal lo marca el
+       jefe; lo que no está, lo trae la importación** (A-10b y A-10c, decisiones del usuario):
+       - Una guía del portal se asocia solo si el jefe ya la marcó SAMEX. Si no, el envío queda por
+         asociar (no pasa a propuesta) hasta el informe siguiente a que la marque, con la
+         importación encendida o apagada.
+       - Con `GUIAS_SAMEX_IMPORTAR=true` (apagado por defecto) además trae la GD que el portal no
+         tiene (`GuiaSyncService.importarSinFiltros`) y la marca SAMEX, recibida a la hora del envío
+         (`T` a SAP). En la práctica son las de las series 71 y 72 que Samex recibió en Santiago:
+         la sincronización solo trae la 11. Apagado, esas GD ni se buscan en SAP.
+       - **Un envío que bodega confirmó en "Samex: revisar" se trae y se marca siempre**: esa
+         decisión ya la tomó el jefe.
   - **Cuándo se asocia solo** (`ClasificadorEnvios`, `GUIA`): un número del envío es el folio de
     **una sola** GD, la GD es del día del envío o de hasta 7 días antes, Samex lo recibió en
     `GUIAS_SAMEX_AGENCIAS_ORIGEN`, y la comuna de destino está como palabra completa en la dirección

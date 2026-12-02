@@ -478,16 +478,58 @@ class AsociacionEnviosServiceTest {
     @Test
     void siSapTodaviaNoSabeLoUltimoDeLaAppNoSeLeCree() {
         // Bodega la desmarcó y el aviso a SAP (P) todavía no sale: la T que queda allá es de la app.
+        // Desde A-10c una guía del portal sin marcar solo se marca si bodega confirmó el envío.
         Guia guia = new Guia(46310, 312075L, "Cliente del Sur", "Colon 100, Talcahuano");
         guia.setSincronizada(false);
         guiaRepository.saveAndFlush(guia);
-        envioGuia(NUMERO, 312075L);
+        EnvioPortal envio = envioGuia(NUMERO, 312075L);
+        envio.confirmarPorBodega(List.of(312075L), AHORA);
+        envioPortalRepository.saveAndFlush(envio);
         sapDevuelve(gd(46310, 312075, "T"));
 
         Asociacion asociacion = asociar(AHORA, NUMERO);
 
         assertEquals(1, asociacion.asociadas());
         assertEquals(SAMEX, guiaDe(46310).getTransportista());
+    }
+
+    // --- A-10c: la importación trae lo que el portal no tiene; lo que tiene lo marca el jefe ---
+
+    @Test
+    void conImportarEncendidoUnaGuiaQueYaEstaEnElPortalEsperaAlJefe() {
+        // Decisión del usuario (2026-12-02): el informe trae las GD que el portal no muestra (las de las
+        // series 71 y 72); las que el jefe ya ve, las marca él.
+        guiaRepository.saveAndFlush(new Guia(46310, 312075L, "Cliente del Sur", "Colon 100, Talcahuano"));
+        envioGuia(NUMERO, 312075L);
+        sapDevuelve(gd(46310, 312075, null));
+
+        Asociacion antes = asociar(AHORA, NUMERO);
+
+        assertEquals(new Asociacion(true, 0, 0, 0, List.of()), antes);
+        assertNull(guiaDe(46310).getTransportista());
+        assertTrue(envioExternoRepository.findByGuiaId(guiaDe(46310).getId()).isEmpty());
+        assertEquals(DecisionEnvio.GUIA, envio(NUMERO).getDecision());
+
+        guiaService.definirTransportista(guiaDe(46310).getId(), SAMEX);
+        Asociacion despues = asociar(AHORA.plusSeconds(3600), NUMERO);
+
+        assertEquals(1, despues.asociadas());
+        assertEquals(NUMERO, seguimientoDe(guiaDe(46310)).getNumero());
+    }
+
+    @Test
+    void conImportarEncendidoUnEnvioConUnaGuiaDelPortalSinMarcarNoTraeLaOtra() {
+        // A-06b: entero o nada. La que no está en el portal no se trae mientras el jefe no marque la otra.
+        guiaRepository.saveAndFlush(new Guia(46321, 311904L, "Cliente del Sur", "Colon 100, Talcahuano"));
+        envioGuia(NUMERO, 311903L, 311904L);
+        sapDevuelve(gd(46320, 311903, null), gd(46321, 311904, null));
+
+        Asociacion asociacion = asociar(AHORA, NUMERO);
+
+        assertEquals(0, asociacion.importadas());
+        assertTrue(guiaRepository.findByDocEntry(46320).isEmpty());
+        assertNull(guiaDe(46321).getTransportista());
+        assertEquals(DecisionEnvio.GUIA, envio(NUMERO).getDecision());
     }
 
     // --- cuando algo cambia entre medio, o falla ---
