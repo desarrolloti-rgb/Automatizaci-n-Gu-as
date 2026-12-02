@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 import com.calimport.guias.controller.dto.ConfirmarEnvioRequest;
 import com.calimport.guias.controller.dto.FijarEnvioRequest;
 import com.calimport.guias.model.EnvioExterno;
+import com.calimport.guias.model.Guia;
 import com.calimport.guias.service.EnviosExternosService;
 import com.calimport.guias.service.EnviosExternosService.SeguimientoVista;
 import com.calimport.guias.service.EnviosExternosService.VistaBodega;
@@ -87,6 +88,17 @@ public class EnvioExternoController {
     @PreAuthorize("hasRole('JEFE_BODEGA')")
     public EnvioExterno fijarNumero(@PathVariable Long id, @RequestBody FijarEnvioRequest request) {
         return envios.fijarNumero(id, request.numero());
+    }
+
+    /**
+     * Bodega quita del portal una guía que trajo el informe y no le corresponde (A-16 del plan
+     * asociacion-envios-samex): sale de las listas, en SAP vuelve a P sin despachador y su envío
+     * queda descartado. Se deshace confirmando ese envío en "Samex: revisar".
+     */
+    @PostMapping("/api/guias/{id}/quitar")
+    @PreAuthorize("hasRole('JEFE_BODEGA')")
+    public Guia quitarDelPortal(@PathVariable Long id) {
+        return envios.quitarDelPortal(id, Instant.now());
     }
 
     /** Los que se pueden elegir en el selector de la tabla, junto a los repartidores. */

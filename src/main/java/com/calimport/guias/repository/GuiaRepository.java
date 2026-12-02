@@ -29,6 +29,9 @@ public interface GuiaRepository extends JpaRepository<Guia, Long> {
     /** Las que lleva un transportista externo y siguen en ese estado: las que su lector busca. */
     List<Guia> findByTransportistaAndEstado(String transportista, EstadoGuia estado);
 
+    /** Las que bodega quitó del portal porque no le corresponden (A-16 del plan asociacion-envios-samex). */
+    List<Guia> findByQuitadaEnIsNotNull();
+
     /** Las que cambiaron en la app y todavía no llegaron a SAP, para reintentar el envío. */
     List<Guia> findBySincronizadaFalse();
 

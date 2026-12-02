@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,11 +24,13 @@ import com.calimport.guias.model.EnvioPortal;
 import com.calimport.guias.model.EstadoGuia;
 import com.calimport.guias.model.Guia;
 import com.calimport.guias.model.ResultadoEnvio;
+import com.calimport.guias.model.Rol;
 import com.calimport.guias.repository.EnvioExternoRepository;
 import com.calimport.guias.repository.EnvioPortalRepository;
 import com.calimport.guias.repository.GuiaRepository;
 import com.calimport.guias.sap.EstadoLogistico;
 import com.calimport.guias.sap.SapClient;
+import com.calimport.guias.security.UsuarioActual;
 import com.calimport.guias.service.AsociacionEnviosService.Asociacion;
 import com.calimport.guias.utils.ApiException;
 
@@ -38,6 +41,7 @@ import tools.jackson.databind.node.ObjectNode;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -917,5 +921,154 @@ class AsociacionEnviosServiceTest {
         assertEquals(ResultadoEnvio.ASOCIADO, seguimientoDe(asociada).getResultado());
         assertEquals(ResultadoEnvio.CONFLICTO, seguimientoDe(enConflicto).getResultado());
         assertEquals("SAMEX tiene varios envíos con el folio 312100", seguimientoDe(enConflicto).getMotivo());
+    }
+
+    // --- A-16b: bodega quita del portal una guía que trajo el informe y no le corresponde ---
+
+    private static final UsuarioActual JEFE = new UsuarioActual(9, Rol.JEFE_BODEGA);
+
+    private static void esConflicto(Executable accion) {
+        ApiException error = assertThrows(ApiException.class, accion);
+        assertEquals(HttpStatus.CONFLICT, error.getStatus());
+    }
+
+    private boolean enLaLista(Guia guia, EstadoGuia estado) {
+        return guiaService.listarPara(JEFE, estado, null).stream().anyMatch(g -> g.getId().equals(guia.getId()));
+    }
+
+    @Test
+    void quitarlaLaSacaDeLasListasYEnSapVuelveAP() {
+        Guia guia = yaAsociada();
+
+        Guia quitada = enviosExternos.quitarDelPortal(guia.getId(), AHORA);
+
+        assertEquals(AHORA, quitada.getQuitadaEn());
+        assertNull(quitada.getTransportista());
+        assertFalse(quitada.isRecibidaPorRepartidor());
+        // A SAP va P sin despachador, por el empuje de siempre: como estaba antes de traerla.
+        assertFalse(quitada.isSincronizada());
+        Map<String, Object> patch = EstadoLogistico.cuerpoPatch(quitada, null, null);
+        assertEquals("P", patch.get(EstadoLogistico.CAMPO_ESTADO));
+        assertNull(patch.get(EstadoLogistico.CAMPO_DESPACHADOR));
+        // Fuera de las listas, con y sin filtro; por id sí, para poder explicar qué pasó.
+        assertFalse(enLaLista(guia, null));
+        assertFalse(enLaLista(guia, EstadoGuia.PENDIENTE));
+        assertEquals(AHORA, guiaService.obtenerPorId(guia.getId()).getQuitadaEn());
+        // Su seguimiento se borra y su envío queda descartado, diciendo por qué.
+        assertTrue(envioExternoRepository.findByGuiaId(guia.getId()).isEmpty());
+        assertEquals(DecisionEnvio.DESCARTADO, envio(NUMERO).getDecision());
+        assertTrue(envio(NUMERO).getMotivo().contains("312075"), envio(NUMERO).getMotivo());
+    }
+
+    @Test
+    void quitarlaDosVecesNoHaceNadaLaSegunda() {
+        Guia guia = yaAsociada();
+        enviosExternos.quitarDelPortal(guia.getId(), AHORA);
+
+        Guia otra = enviosExternos.quitarDelPortal(guia.getId(), AHORA.plusSeconds(60));
+
+        assertEquals(AHORA, otra.getQuitadaEn());
+    }
+
+    @Test
+    void elInformeSiguienteNoLaVuelveATraerNiAMarcar() {
+        Guia guia = yaAsociada();
+        enviosExternos.quitarDelPortal(guia.getId(), AHORA);
+        sapDevuelve(gd(46310, 312075, "P"));
+
+        Asociacion otra = asociar(AHORA.plusSeconds(3600), NUMERO);
+
+        assertEquals(0, otra.asociadas());
+        Guia igual = guiaDe(46310);
+        assertEquals(AHORA, igual.getQuitadaEn());
+        assertNull(igual.getTransportista());
+        assertTrue(envioExternoRepository.findByGuiaId(igual.getId()).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void unEnvioNuevoQueLaNombraVaAPropuesta(boolean importar) {
+        Guia guia = yaAsociada();
+        enviosExternos.quitarDelPortal(guia.getId(), AHORA);
+        envioGuia(OTRO_NUMERO, 312075L);
+        sapDevuelve(gd(46310, 312075, "P"));
+
+        (importar ? service : sinImportar()).asociar(SAMEX, List.of(OTRO_NUMERO), AHORA.plusSeconds(3600));
+
+        assertEquals(DecisionEnvio.PROPUESTA, envio(OTRO_NUMERO).getDecision());
+        assertTrue(envio(OTRO_NUMERO).getMotivo().contains("quitó del portal"), envio(OTRO_NUMERO).getMotivo());
+        assertNull(guiaDe(46310).getTransportista());
+    }
+
+    @Test
+    void siBodegaConfirmaElEnvioLaGuiaVuelveAlPortalAsociada() {
+        // Deshacer: confirmarlo en "Samex: revisar" (A-07) es la decisión del jefe de que sí corresponde.
+        Guia guia = yaAsociada();
+        enviosExternos.quitarDelPortal(guia.getId(), AHORA);
+        EnvioPortal descartado = envio(NUMERO);
+        descartado.confirmarPorBodega(List.of(312075L), AHORA);
+        envioPortalRepository.saveAndFlush(descartado);
+        sapDevuelve(gd(46310, 312075, "P"));
+
+        Asociacion asociacion = sinImportar().asociar(SAMEX, List.of(NUMERO), AHORA.plusSeconds(3600));
+
+        assertEquals(1, asociacion.asociadas());
+        Guia devuelta = guiaDe(46310);
+        assertNull(devuelta.getQuitadaEn());
+        assertEquals(SAMEX, devuelta.getTransportista());
+        assertTrue(enLaLista(devuelta, null));
+        assertEquals(NUMERO, seguimientoDe(devuelta).getNumero());
+    }
+
+    @Test
+    void quitarUnaDeUnEnvioDeDosDejaLaOtraAsociadaYPidiendoSuPdf() {
+        envioGuia(NUMERO, 311903L, 311904L);
+        sapDevuelve(gd(46320, 311903, null), gd(46321, 311904, null));
+        asociar(AHORA, NUMERO);
+        enviosExternos.quitarDelPortal(guiaDe(46321).getId(), AHORA);
+        // El informe siguiente: Samex lo entregó. El refresco no mira la decisión del envío.
+        EnvioPortal entregado = envio(NUMERO);
+        entregado.setEstadoPortal("Entregada");
+        entregado.setFechaEntrega(Instant.parse("2026-11-25T14:30:00Z"));
+        envioPortalRepository.saveAndFlush(entregado);
+
+        Asociacion otra = asociar(AHORA.plusSeconds(3600), NUMERO);
+
+        assertEquals(List.of(NUMERO), otra.necesitanEvidencia());
+        EnvioExterno suyo = seguimientoDe(guiaDe(46320));
+        assertEquals(ResultadoEnvio.ASOCIADO, suyo.getResultado());
+        assertEquals(Instant.parse("2026-11-25T14:30:00Z"), suyo.getFechaEntrega());
+        assertNull(guiaDe(46321).getTransportista());
+    }
+
+    @Test
+    void soloSeQuitaUnaPendienteSinRepartidorQueTrajoElInforme() {
+        // Una de la sincronización volvería con la sincronización siguiente.
+        Guia propia = guiaSamexEnLaApp(46999, 311999, EMISION);
+        esConflicto(() -> enviosExternos.quitarDelPortal(propia.getId(), AHORA));
+
+        Guia conRepartidor = yaAsociada();
+        conRepartidor.setTransportista(null);
+        conRepartidor.setRepartidorId(5);
+        guiaRepository.saveAndFlush(conRepartidor);
+        esConflicto(() -> enviosExternos.quitarDelPortal(conRepartidor.getId(), AHORA));
+
+        Guia resuelta = guiaDe(46310);
+        resuelta.setRepartidorId(null);
+        resuelta.setEstado(EstadoGuia.ENTREGADA);
+        guiaRepository.saveAndFlush(resuelta);
+        esConflicto(() -> enviosExternos.quitarDelPortal(resuelta.getId(), AHORA));
+        assertNull(guiaDe(46310).getQuitadaEn());
+    }
+
+    @Test
+    void unaQuitadaNoSeAsignaNiSeMarcaNiSeCierra() {
+        Guia guia = yaAsociada();
+        enviosExternos.quitarDelPortal(guia.getId(), AHORA);
+
+        esConflicto(() -> guiaService.reasignar(guia.getId(), null));
+        esConflicto(() -> guiaService.definirTransportista(guia.getId(), SAMEX));
+        esConflicto(() -> guiaService.entregarSinFoto(guia.getId(), "el cliente la retiró en bodega"));
+        assertEquals(EstadoGuia.PENDIENTE, guiaDe(46310).getEstado());
     }
 }

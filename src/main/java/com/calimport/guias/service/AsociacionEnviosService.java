@@ -203,7 +203,10 @@ public class AsociacionEnviosService {
     private List<EnvioPortal> conTodasMarcadas(String transportista, List<EnvioPortal> envios, Resultado resultado) {
         Set<Long> marcadas = guiaRepository.findByTransportistaAndEstado(transportista, EstadoGuia.PENDIENTE).stream()
                 .map(Guia::getFolio)
-                .collect(Collectors.toSet());
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        // Una que bodega quitó del portal también sigue: asociarEnvio la manda a propuesta, para que
+        // bodega vea que un envío nuevo la nombra (A-16).
+        guiaRepository.findByQuitadaEnIsNotNull().forEach(quitada -> marcadas.add(quitada.getFolio()));
         List<EnvioPortal> conTodas = new ArrayList<>();
         for (EnvioPortal envio : envios) {
             Optional<Long> falta = envio.foliosGd().stream().filter(folio -> !marcadas.contains(folio)).findFirst();
@@ -341,7 +344,10 @@ public class AsociacionEnviosService {
             JsonNode fila = filas.get(0);
             Guia guia = guiaRepository.findByDocEntry(fila.get("DocEntry").asInt()).orElse(null);
             String motivo = guia == null ? motivoParaNoTraer(fila, folio)
-                    : motivoParaNoTocar(guia, transportista, envio.getNumero(), fila);
+                    // Bodega la quitó del portal (A-16): solo vuelve si bodega confirma el envío.
+                    : guia.getQuitadaEn() != null && !envio.isConfirmadoPorBodega()
+                            ? "bodega quitó del portal la guía folio " + guia.getFolio()
+                            : motivoParaNoTocar(guia, transportista, envio.getNumero(), fila);
             if (motivo != null) {
                 resultado.aPropuesta(envio, motivo, ahora);
                 return;
@@ -379,6 +385,10 @@ public class AsociacionEnviosService {
                 resultado.importadas++;
             }
             try {
+                if (guia.getQuitadaEn() != null) {
+                    // Bodega confirmó el envío de una guía que había quitado: sí le corresponde (A-16).
+                    guia = guiaService.devolverAlPortal(guia.getId());
+                }
                 if (guia.getTransportista() == null) {
                     guiaService.marcarPorEnvioExterno(guia.getId(), transportista, envio.getFechaEmision());
                 }

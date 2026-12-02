@@ -849,9 +849,10 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
       - **Deshacer**: si bodega confirma ese envío en "Samex: revisar" (A-07), la guía vuelve al
         portal, marcada y asociada. Así no hace falta otro botón.
     - **D-16e Fuera de las listas, no de la base.** `GET /api/guias` no las trae, ni al jefe ni al
-      repartidor; `GET /api/guias/{id}` sí, con `quitadaEn`, para poder explicar qué pasó. Cualquier
-      cambio sobre una quitada (repartidor, transportista, horario, dirección, entrega) es 409: se
-      revisa en `GuiaService.obtenerPendiente`, por donde pasan todos.
+      repartidor; `GET /api/guias/{id}` sí, con `quitadaEn`, para poder explicar qué pasó. Asignarle
+      repartidor o transportista, y entregarla o rechazarla, es 409: se revisa en
+      `GuiaService.obtenerPendiente` y `validarQuePuedaResolverse`, por donde pasan todos esos.
+      Horario y dirección no se bloquean: no cambian nada fuera de la app.
   - **Contrato nuevo**:
     - `POST /api/guias/{id}/quitar`, sin cuerpo, solo `JEFE_BODEGA`. Responde la guía. 409 si no la
       trajo el informe, no está pendiente o tiene repartidor; quitar una ya quitada no hace nada y
@@ -870,17 +871,19 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
           portal no (tests en `AsociacionEnviosServiceTest`, que fallaban antes del cambio).
         - [x] La app arranca con `ddl-auto=validate` (los tests con contexto de Spring).
       - `quitada_en` todavía no la usa nadie: es de A-16b.
-    - [ ] **A-16b Quitar** · M · Depende de: A-16a
+    - [x] **A-16b Quitar** · M · Depende de: A-16a · Hecha el 2026-12-02: 11 tests nuevos (8 de
+      servicio, 3 del controller); cuatro mutaciones (listas, propuesta, deshacer, 409) hacen fallar
+      cada una su test. El endpoint vive en `EnvioExternoController`, junto a `envio-externo`.
       - `GuiaService.quitarDelPortal`, el endpoint, las listas sin quitadas, el 409 en
         `obtenerPendiente`, el envío descartado y el seguimiento borrado; D-16d en
         `AsociacionEnviosService`.
       - Criterios (tests):
-        - [ ] Una quitada no aparece en `GET /api/guias` con ningún filtro y sí por id.
-        - [ ] SAP recibe `P` sin `U_Despachador` (`EstadoLogistico.cuerpoPatch`).
-        - [ ] El informe siguiente no la trae ni la marca; un envío nuevo que la nombra va a
+        - [x] Una quitada no aparece en `GET /api/guias` con ningún filtro y sí por id.
+        - [x] SAP recibe `P` sin `U_Despachador` (`EstadoLogistico.cuerpoPatch`).
+        - [x] El informe siguiente no la trae ni la marca; un envío nuevo que la nombra va a
           propuesta; confirmado por bodega, vuelve al portal asociada.
-        - [ ] En un envío de dos guías, quitar una deja la otra asociada y su PDF la cierra.
-        - [ ] 409: no la trajo el informe, resuelta, con repartidor, y cualquier cambio sobre una
+        - [x] En un envío de dos guías, quitar una deja la otra asociada y su PDF la cierra.
+        - [x] 409: no la trajo el informe, resuelta, con repartidor, y cualquier cambio sobre una
           quitada. 403 al repartidor (`@PreAuthorize`).
       - Documentar en `CLAUDE.md`: el endpoint, la tabla de roles y el comportamiento.
     - [ ] **A-16c El botón** (repo `Frontend`) · S · Depende de: A-16b

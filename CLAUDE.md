@@ -457,6 +457,17 @@ Samex, descrito en `../samex/docs/portal.md`):
     guía se asocia en el informe siguiente, como fijada a mano.
   - `POST /api/envios-externos/{numero}/descartar` lo deja en `DESCARTADO`, que no vuelve a la
     lista. Se puede volver a confirmar.
+  - **`POST /api/guias/{id}/quitar` saca del portal una guía que trajo el informe** (A-16, V21;
+    `EnviosExternosService.quitarDelPortal`). Solo las que tienen `traida_por_informe` (las series
+    71 y 72): una de la sincronización volvería con la sincronización siguiente. 409 si no la trajo
+    el informe, está resuelta o tiene repartidor; quitarla de nuevo no hace nada.
+    - **Se oculta, no se borra** (`quitada_en`): se desmarca por el camino de siempre (SAP vuelve a
+      `P` sin despachador, con su reintento, que necesita la fila), su seguimiento se borra y su
+      envío queda `DESCARTADO`. En un envío de varias guías las otras siguen asociadas.
+    - `GET /api/guias` no la trae; por id sí. Asignarla, marcarla o cerrarla es 409
+      (`GuiaService.exigirEnElPortal`, en `obtenerPendiente` y `validarQuePuedaResolverse`).
+    - Un envío nuevo que la nombre va a propuesta. **Se deshace confirmando su envío** en "Samex:
+      revisar": el informe siguiente la devuelve al portal, marcada y asociada.
 - **Tiene su propia puerta** (`IntegracionesSecurityConfig`). `/api/integraciones/**` es una
   cadena aparte que solo acepta el ID token de Google de la cuenta del lector:
   - firmado con las llaves de Google;
@@ -614,6 +625,7 @@ dirección leyendo el pie) · `PATCH /api/guias/{id}/reapertura` (R → P, bodeg
 `PATCH /api/guias/{id}/transportista` (bodega marca "Despacho externo: SAMEX") ·
 `PATCH /api/guias/{id}/envio-externo` · `GET /api/envios-externos` · `GET /api/transportistas` ·
 `POST /api/envios-externos/{numero}/confirmar` y `.../descartar` (bodega revisa el informe de Samex) ·
+`POST /api/guias/{id}/quitar` (bodega saca del portal una guía que trajo el informe) ·
 `GET /api/integraciones/samex/pendientes`, `POST .../envios`, `POST .../informe` y
 `PUT .../envios/{numero}/evidencia` (solo el lector de Samex).
 Cada método declara su `@PreAuthorize` (ver "Roles"); un endpoint nuevo sin anotación
@@ -669,7 +681,7 @@ sesión y el que se va deja de aparecer en el selector. Reglas de cuidado:
 | `PATCH /api/guias/{id}/repartidor`, `PATCH .../horario`, `PATCH .../direccion` | sí | 403 |
 | `POST /api/guias/{id}/entrega-sin-foto` | sí | 403 |
 | `PATCH .../transportista`, `PATCH .../envio-externo`, `GET /api/envios-externos`, `GET /api/transportistas` | sí | 403 |
-| `POST /api/envios-externos/{numero}/confirmar`, `.../descartar` | sí | 403 |
+| `POST /api/envios-externos/{numero}/confirmar`, `.../descartar`, `POST /api/guias/{id}/quitar` | sí | 403 |
 | `POST /api/rutas`, `GET /api/rutas?repartidorId=`, `GET /api/rutas/historial` | sí | 403 (usa `/mia`) |
 | `GET /api/repartidores`, `GET /api/sap/**` | sí | 403 |
 | `GET /api/guias` | todas, con cualquier filtro | sólo las suyas; `?repartidorId=` ajeno → 403 |

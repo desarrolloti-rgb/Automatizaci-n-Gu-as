@@ -288,23 +288,25 @@ public class GuiaService {
 
     //Permite leer las guías sin necesidad de transacción, ya que no se modifican los datos.
 
+    // Las listas son de lo que está en el portal: una guía que bodega quitó (A-16) no aparece.
+
     @Transactional(readOnly = true)
     public List<Guia> listar() {
-        return guiaRepository.findAll();
+        return soloEnElPortal(guiaRepository.findAll());
     }
 
 
     //Lista las guías que están en un estado específico (PENDIENTE, ENTREGADA, RECHAZADA).
     @Transactional(readOnly = true)
     public List<Guia> listarPorEstado(EstadoGuia estado) {
-        return guiaRepository.findByEstado(estado);
+        return soloEnElPortal(guiaRepository.findByEstado(estado));
     }
 
     //Lista las guías asignadas a un repartidor específico, identificado por su employeeId.
 
     @Transactional(readOnly = true)
     public List<Guia> listarPorRepartidor(Integer repartidorId) {
-        return guiaRepository.findByRepartidorId(repartidorId);
+        return soloEnElPortal(guiaRepository.findByRepartidorId(repartidorId));
     }
 
     /**
@@ -324,7 +326,7 @@ public class GuiaService {
             throw new ApiException(HttpStatus.FORBIDDEN, "Solo puede consultar sus propias guías");
         }
         return estado != null
-                ? guiaRepository.findByRepartidorIdAndEstado(usuario.employeeId(), estado)
+                ? soloEnElPortal(guiaRepository.findByRepartidorIdAndEstado(usuario.employeeId(), estado))
                 : listarPorRepartidor(usuario.employeeId());
     }
 
@@ -517,6 +519,7 @@ public class GuiaService {
         if (guia.getEstado() != EstadoGuia.PENDIENTE) {
             throw new ApiException(HttpStatus.CONFLICT, siNoLoEsta);
         }
+        exigirEnElPortal(guia);
         return guia;
     }
 
@@ -758,5 +761,87 @@ public class GuiaService {
         if (guia.getEstado() != EstadoGuia.PENDIENTE) {
             throw new ApiException(HttpStatus.CONFLICT, "La guía ya fue resuelta (estado " + guia.getEstado() + ")");
         }
+        exigirEnElPortal(guia);
+    }
+
+    // --- Quitar del portal (A-16 del plan asociacion-envios-samex) ---
+
+    /**
+     * Una guía que bodega quitó del portal no se asigna, ni se marca, ni se cierra: no le corresponde
+     * a esta bodega. Vuelve al portal solo si bodega confirma su envío ({@link #devolverAlPortal}).
+     */
+    private static void exigirEnElPortal(Guia guia) {
+        if (guia.getQuitadaEn() != null) {
+            throw new ApiException(HttpStatus.CONFLICT, "La guía folio " + guia.getFolio()
+                    + " está fuera del portal: bodega la quitó porque no le corresponde");
+        }
+    }
+
+    /**
+     * Que la guía se pueda quitar del portal, antes de tocar su envío. Solo una que trajo el informe
+     * de un transportista: una de la sincronización volvería con la sincronización siguiente. Y solo
+     * pendiente y sin repartidor: la que ya se resolvió, o que bodega le dio a un repartidor, sí le
+     * corresponde. Una ya quitada se devuelve tal cual: quitarla de nuevo no hace nada.
+     *
+     * @throws ApiException 404 si no existe; 409 si no se puede quitar.
+     */
+    @Transactional(readOnly = true)
+    public Guia validarQuitarDelPortal(Long id) {
+        Guia guia = obtenerPorId(id);
+        if (guia.getQuitadaEn() != null) {
+            return guia;
+        }
+        if (!guia.isTraidaPorInforme()) {
+            throw new ApiException(HttpStatus.CONFLICT, "Solo se quita del portal una guía que trajo el informe de "
+                    + "un transportista; la guía folio " + guia.getFolio() + " llegó por la sincronización");
+        }
+        if (guia.getEstado() != EstadoGuia.PENDIENTE) {
+            throw new ApiException(HttpStatus.CONFLICT, "La guía folio " + guia.getFolio() + " ya fue resuelta (estado "
+                    + guia.getEstado() + ")");
+        }
+        if (guia.getRepartidorId() != null) {
+            throw new ApiException(HttpStatus.CONFLICT, "La guía folio " + guia.getFolio()
+                    + " está asignada a un repartidor: sí le corresponde a esta bodega");
+        }
+        return guia;
+    }
+
+    /**
+     * Bodega quita del portal una guía que trajo el informe y no le corresponde (A-16). La fila no se
+     * borra: se desmarca como cualquier "Despacho externo: ninguno", así SAP vuelve a P sin
+     * despachador por el empuje de siempre, y el reintento lo hace a partir de ella. El envío de la
+     * guía lo descarta {@link EnviosExternosService#quitarDelPortal}, que es quien llama.
+     */
+    @Transactional
+    public Guia quitarDelPortal(Long id, Instant ahora) {
+        Guia guia = validarQuitarDelPortal(id);
+        if (guia.getQuitadaEn() != null) {
+            return guia;
+        }
+        guia.setQuitadaEn(ahora);
+        if (guia.getTransportista() == null) {
+            // Nunca se marcó: SAP no supo de ella, no hay nada que contarle.
+            return guiaRepository.save(guia);
+        }
+        guia.setTransportista(null);
+        guia.setRecibidaPorRepartidor(false);
+        guia.setFechaRecepcionRepartidor(null);
+        return guardarYReflejar(guia);
+    }
+
+    /**
+     * Bodega confirmó en "Samex: revisar" el envío de una guía que había quitado (A-16): sí le
+     * corresponde. Vuelve al portal sin marcar; la marca el informe, como a cualquier confirmada.
+     */
+    @Transactional
+    public Guia devolverAlPortal(Long id) {
+        Guia guia = obtenerPorId(id);
+        guia.setQuitadaEn(null);
+        return guiaRepository.save(guia);
+    }
+
+    /** Lo que se lista: lo que está en el portal. Una quitada se ve solo por su id. */
+    private static List<Guia> soloEnElPortal(List<Guia> guias) {
+        return guias.stream().filter(g -> g.getQuitadaEn() == null).toList();
     }
 }

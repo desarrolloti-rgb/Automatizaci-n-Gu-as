@@ -432,6 +432,42 @@ public class EnviosExternosService {
         return sinEnvio;
     }
 
+    /**
+     * Bodega quita del portal una guía que trajo el informe y no le corresponde (A-16 del plan
+     * {@code asociacion-envios-samex}). Su seguimiento se borra y su envío queda
+     * {@link DecisionEnvio#DESCARTADO}, así el informe siguiente no la vuelve a traer ni a marcar. Un
+     * envío de varias guías también se descarta: las otras siguen asociadas, porque el refresco del
+     * informe y el PDF van por el seguimiento de cada una y no miran la decisión del envío. Después
+     * la guía se desmarca y sale de las listas ({@link GuiaService#quitarDelPortal}); lo último es
+     * eso, porque el aviso a SAP va adentro.
+     *
+     * <p>Se deshace confirmando el envío en "Samex: revisar": la guía vuelve al portal en el informe
+     * siguiente ({@code AsociacionEnviosService}).
+     *
+     * @throws ApiException 404 si no existe; 409 si no la trajo el informe, ya se resolvió o tiene
+     *     repartidor. Una ya quitada se devuelve tal cual.
+     */
+    @Transactional
+    public Guia quitarDelPortal(Long guiaId, Instant ahora) {
+        Guia guia = guiaService.validarQuitarDelPortal(guiaId);
+        if (guia.getQuitadaEn() != null) {
+            return guia;
+        }
+        envioRepository.findByGuiaId(guiaId).ifPresent(seguimiento -> {
+            if (seguimiento.getNumero() != null) {
+                envioPortalRepository.findByTransportistaAndNumero(seguimiento.getTransportista(), seguimiento.getNumero())
+                        .ifPresent(envio -> {
+                            envio.decidir(DecisionEnvio.DESCARTADO, "bodega quitó del portal la guía folio "
+                                    + guia.getFolio(), envio.foliosGd(), ahora);
+                            envioPortalRepository.save(envio);
+                        });
+            }
+            envioRepository.delete(seguimiento);
+        });
+        log.info("Guia folio {} quitada del portal por bodega", guia.getFolio());
+        return guiaService.quitarDelPortal(guiaId, ahora);
+    }
+
     // --- lo que ve bodega ---
 
     /** El seguimiento de una guía tal como lo muestra la tabla de bodega. */

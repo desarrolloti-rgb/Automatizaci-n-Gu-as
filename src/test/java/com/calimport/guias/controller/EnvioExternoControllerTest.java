@@ -8,11 +8,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.calimport.guias.model.EnvioExterno;
+import com.calimport.guias.model.Guia;
+import com.calimport.guias.utils.ApiException;
 import com.calimport.guias.model.ResultadoEnvio;
 import com.calimport.guias.model.Rol;
 import com.calimport.guias.security.JwtTokenProvider;
@@ -172,6 +175,38 @@ class EnvioExternoControllerTest {
 
         verify(revision, never()).confirmar(any(), any(), any(), any());
         verify(revision, never()).descartar(any(), any(), any());
+    }
+
+    // --- A-16b: quitar del portal una guía que trajo el informe ---
+
+    @Test
+    void bodegaQuitaDelPortalUnaGuiaQueTrajoElInforme() throws Exception {
+        Guia quitada = new Guia(46310, 312075L, "Cliente del Sur", "Colon 100, Talcahuano");
+        quitada.setTraidaPorInforme(true);
+        quitada.setQuitadaEn(Instant.parse("2026-12-02T15:00:00Z"));
+        when(envios.quitarDelPortal(eq(5L), any())).thenReturn(quitada);
+
+        mockMvc.perform(post("/api/guias/5/quitar").header("Authorization", jefe))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.traidaPorInforme").value(true))
+                .andExpect(jsonPath("$.quitadaEn").exists());
+    }
+
+    @Test
+    void quitarUnaGuiaQueNoSePuedeEs409() throws Exception {
+        when(envios.quitarDelPortal(eq(5L), any())).thenThrow(new ApiException(HttpStatus.CONFLICT,
+                "Solo se quita del portal una guía que trajo el informe de un transportista"));
+
+        mockMvc.perform(post("/api/guias/5/quitar").header("Authorization", jefe))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void unRepartidorNoQuitaGuiasDelPortal() throws Exception {
+        mockMvc.perform(post("/api/guias/5/quitar").header("Authorization", repartidor))
+                .andExpect(status().isForbidden());
+
+        verify(envios, never()).quitarDelPortal(any(), any());
     }
 
     @Test
