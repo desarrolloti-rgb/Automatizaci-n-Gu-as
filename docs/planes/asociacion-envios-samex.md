@@ -1012,3 +1012,20 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
   y no se borra, solo las que trajo el informe, SAP vuelve a `P` por el camino de siempre, el envío
   queda descartado y confirmarlo en "Samex: revisar" la devuelve. Riesgo nuevo: las migraciones de
   esta rama (V16 a V19) y la V20 de `fix/sync-guias-cerradas` tienen que desplegarse juntas.
+- 2026-12-02: el usuario rechazó "Samex: envíos por revisar" y "Samex: envíos descartados" (A-11): el
+  envío sin datos no sale, las tablas ya son editables y el PDF de Samex trae el número de la GD. No se
+  despliegan: producción va sin ellas. El flujo que definió: **el jefe mira el destino y, por la
+  distancia, marca la guía SAMEX** (`U_Despachador = SAMEX`, `U_EstadoLog = T`); la guía no lo dice en
+  ninguna parte.
+- 2026-12-02: **en producción** (A-13 empezada, en sombra):
+  - `max` avanzado a esta rama (backend `edfff61`) y a `feat/quitar-del-portal` (Frontend `44489f1`).
+  - Respaldo previo en la VM: `/var/lib/guias/respaldos/guias-antes-de-v21-20261202.sql.gz`.
+  - Desplegado `/gd/`: V16 a V21 aplicadas, servicio activo, sin errores.
+  - `.env`: `GUIAS_INTEGRACIONES_AUDIENCIA` y `GUIAS_INTEGRACIONES_CUENTAS` (samex-runner); nginx: la
+    ruta `/gd/api/integraciones` con 16 MB. Copias de los dos antes del cambio.
+  - El job `samex-sync` se reusó para producción (sin nuevos permisos del Owner): `/gd-prueba` quedó sin
+    lector. Scheduler activo, cada hora de 8 a 20, lunes a viernes.
+  - La primera corrida falló por una ventana nueva del portal de Samex (pide un correo); arreglado en
+    el lector (`8769ea4` en `samex`). La corrida siguiente: 70 envíos, 45 con GD, 0 asociadas (nadie
+    había marcado SAMEX todavía).
+  - Sigue `GUIAS_SAMEX_MODO=registrar`. Falta revisar lo asociado y encender el cierre (A-14).
