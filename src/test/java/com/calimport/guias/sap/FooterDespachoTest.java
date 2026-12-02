@@ -334,4 +334,59 @@ class FooterDespachoTest {
         assertEquals("9 A 18 HORAS", footer.horario());
         assertEquals("22 123 4567", footer.telefono());
     }
+
+    @Test
+    void reconoceUnPieQueDiceDespacho() {
+        // Entre las guías cerradas en SAP ("guía y factura" la cierra al facturarla) es lo que dice
+        // que igual hay que despacharla: cualquier forma de nombrar el despacho, o una dirección
+        // de entrega aunque no lo nombre.
+        for (String pie : List.of(
+                REAL,
+                PLANTILLA,
+                "DESPACHO DESDE SANTIAGO A LOS ANGELES",
+                "DIRECCIÓN DE DESPACHO: AV. SAN IGNACIO 1200, QUILICURA",
+                "ENTREGAR EN BODEGA CENTRAL, LAMPA",
+                "CHEQUE A 30 DIAS CON CONTRAENTREGA. DESPACHAR A FRANCISCO DE CAMARGO 14317, SAN BERNARDO",
+                // Todo lo que sigue a "CEL" queda en el teléfono: también hay que mirarlo ahí.
+                "CEL: 912345678 DESPACHO POR PAGAR STARKEN")) {
+            assertTrue(FooterDespacho.de(pie).diceDespacho(), "deberia decir despacho: " + pie);
+        }
+    }
+
+    @Test
+    void unPieSinDespachoNiDireccionNoDiceDespacho() {
+        // Una venta que se factura y no se despacha: sin pie, o solo con las condiciones de pago
+        // o el contacto.
+        assertFalse(FooterDespacho.de(null).diceDespacho());
+        for (String pie : List.of(
+                "",
+                "CHEQUE A 30 DIAS CON CONTRAENTREGA",
+                "CONTACTO: JUAN PEREZ, CEL: +56 9 1234 5678")) {
+            assertFalse(FooterDespacho.de(pie).diceDespacho(), "no deberia decir despacho: " + pie);
+        }
+    }
+
+    @Test
+    void laPlantillaSinLlenarNoDiceDespacho() {
+        // Las guías nuevas traen la plantilla en todo documento, también las que nadie lleva: la
+        // etiqueta sola no dice nada. Lo que dice despacho es la dirección escrita.
+        for (String pie : List.of(
+                "DESPACHAR A:",
+                "DESPACHAR A:\rDirección: , Comuna: , Ciudad: , Horario de Atención:  - , CONTACTO: , FONO: ")) {
+            assertFalse(FooterDespacho.de(pie).diceDespacho(), "no deberia decir despacho: " + pie);
+        }
+    }
+
+    @Test
+    void elDespachoNegadoNoCuentaComoDespacho() {
+        for (String pie : List.of(
+                "SIN DESPACHO",
+                "NO DESPACHAR, FACTURA ANTICIPADA",
+                "NO SE DESPACHA, RETIRO PROGRAMADO",
+                "MERCADERIA YA DESPACHADA CON GUIA 1234")) {
+            assertFalse(FooterDespacho.de(pie).diceDespacho(), "no deberia decir despacho: " + pie);
+        }
+        // Una negación no tapa otra mención del despacho en el mismo pie.
+        assertTrue(FooterDespacho.de("NO DESPACHAR ANTES DEL LUNES, DESPACHO POR STARKEN").diceDespacho());
+    }
 }

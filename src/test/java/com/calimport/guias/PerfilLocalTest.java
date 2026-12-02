@@ -190,6 +190,48 @@ class PerfilLocalTest {
     }
 
     @Test
+    void bodegaCierraUnaGuiaDeUnTransportistaSinLectorConSuComprobante() throws Exception {
+        String jefe = login("jefe@calimport.local", "1234");
+        String uno = login("uno@calimport.local", "1234");
+        JsonNode guias = json(mockMvc.perform(get("/api/guias?estado=PENDIENTE").header("Authorization", jefe))
+                .andExpect(status().isOk()).andReturn());
+        // La penúltima: la última la usa el test de reasignar y la primera el flujo completo.
+        long id = guias.get(guias.size() - 2).get("id").asLong();
+        long samex = guias.get(guias.size() - 3).get("id").asLong();
+
+        // Sin transportista no se cierra así: la entrega su repartidor.
+        mockMvc.perform(multipart("/api/guias/" + id + "/entrega-externa").header("Authorization", jefe))
+                .andExpect(status().isConflict());
+
+        mockMvc.perform(patch("/api/guias/" + id + "/transportista").header("Authorization", jefe)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"transportista\": \"Transportes Pérez\"}"))
+                .andExpect(status().isOk());
+        // Solo bodega.
+        mockMvc.perform(multipart("/api/guias/" + id + "/entrega-externa").header("Authorization", uno))
+                .andExpect(status().isForbidden());
+
+        byte[] pdf = "%PDF-1.4\n%comprobante".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        mockMvc.perform(multipart("/api/guias/" + id + "/entrega-externa")
+                        .file(new MockMultipartFile("archivo", "comprobante.pdf", "application/pdf", pdf))
+                        .header("Authorization", jefe))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.estado").value("ENTREGADA"))
+                .andExpect(jsonPath("$.transportista").value("Transportes Pérez"))
+                .andExpect(jsonPath("$.urlFoto").value(org.hamcrest.Matchers.endsWith(".pdf")));
+
+        // Ya entregada no se cierra de nuevo.
+        mockMvc.perform(multipart("/api/guias/" + id + "/entrega-externa").header("Authorization", jefe))
+                .andExpect(status().isConflict());
+
+        // Las de SAMEX las cierra su lector, con la prueba de entrega del portal.
+        mockMvc.perform(patch("/api/guias/" + samex + "/transportista").header("Authorization", jefe)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"transportista\": \"SAMEX\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(multipart("/api/guias/" + samex + "/entrega-externa").header("Authorization", jefe))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
     void unRepartidorNoPuedeSincronizarDesdeSap() throws Exception {
         String token = login("dos@calimport.local", "1234");
 

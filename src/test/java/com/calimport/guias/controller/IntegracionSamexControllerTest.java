@@ -27,10 +27,16 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.calimport.guias.config.IntegracionesSecurityConfig;
 import com.calimport.guias.model.Rol;
 import com.calimport.guias.security.JwtTokenProvider;
+import com.calimport.guias.model.DecisionEnvio;
 import com.calimport.guias.service.EnviosExternosService;
 import com.calimport.guias.service.EnviosExternosService.EvidenciaGuardada;
 import com.calimport.guias.service.EnviosExternosService.Pendiente;
 import com.calimport.guias.service.EnviosExternosService.ResultadoBusqueda;
+import com.calimport.guias.service.InformeEnviosService.Descartado;
+import com.calimport.guias.service.InformeEnviosService.FilaInforme;
+import com.calimport.guias.service.ProcesoInformeService;
+import com.calimport.guias.service.ProcesoInformeService.InformeProcesado;
+import com.calimport.guias.utils.ApiException;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -88,6 +94,9 @@ class IntegracionSamexControllerTest {
 
     @MockitoBean
     private EnviosExternosService envios;
+
+    @MockitoBean
+    private ProcesoInformeService proceso;
 
     private static KeyPair generarLlave() {
         try {
@@ -178,6 +187,69 @@ class IntegracionSamexControllerTest {
         verify(envios).guardarEvidencia(eq("SAMEX"), eq("999905761651"), cuerpo.capture());
         assertEquals(new String(pdf, java.nio.charset.StandardCharsets.US_ASCII),
                 new String(cuerpo.getValue(), java.nio.charset.StandardCharsets.US_ASCII));
+    }
+
+    @Test
+    void elLectorMandaElInformeYRecibeCuantosSeGuardaron() throws Exception {
+        when(proceso.procesar(eq("SAMEX"), any(), any())).thenReturn(new InformeProcesado(1, 1,
+                List.of(new Descartado("fila 2", "sin número de envío")), java.util.Map.of(DecisionEnvio.GUIA, 1), 0,
+                1, 1, 0, List.of("999905776115")));
+
+        // "destinatario" no es parte del contrato: si el lector lo mandara por error, no se guarda.
+        mockMvc.perform(post("/api/integraciones/samex/informe")
+                        .header("Authorization", tokenDelLector())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                [{"numero": "999905776115", "fechaEmision": "2026-11-24T18:21:43Z",
+                                  "agenciaOrigen": "SANTIAGO", "comunaDestino": "PAINE", "servicio": "EXPRESO",
+                                  "referencia": "CLIENTE FINAL", "documentos": ["30004178", "312104"],
+                                  "estadoPortal": "Entregada", "fechaEntrega": "2026-11-25T14:30:00Z",
+                                  "bultos": 1, "destinatario": "no se guarda"},
+                                 {"numero": ""}]"""))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.recibidos").value(1))
+                .andExpect(jsonPath("$.nuevos").value(1))
+                .andExpect(jsonPath("$.descartados[0].envio").value("fila 2"))
+                .andExpect(jsonPath("$.clasificados.GUIA").value(1))
+                .andExpect(jsonPath("$.sinClasificar").value(0))
+                .andExpect(jsonPath("$.asociadas").value(1))
+                .andExpect(jsonPath("$.importadas").value(1))
+                .andExpect(jsonPath("$.aPropuesta").value(0))
+                .andExpect(jsonPath("$.necesitanEvidencia[0]").value("999905776115"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<FilaInforme>> filas = ArgumentCaptor.forClass(List.class);
+        verify(proceso).procesar(eq("SAMEX"), filas.capture(), any());
+        FilaInforme fila = filas.getValue().get(0);
+        assertEquals("999905776115", fila.numero());
+        assertEquals(List.of("30004178", "312104"), fila.documentos());
+        assertEquals("2026-11-25T14:30:00Z", fila.fechaEntrega());
+        assertEquals(1, fila.bultos());
+    }
+
+    @Test
+    void elInformeSinTokenOConElDeBodegaEs401() throws Exception {
+        String jefe = "Bearer " + jwtTokenProvider.generateToken("jefe@calimport.cl", 9, "Jefe Bodega", Rol.JEFE_BODEGA);
+
+        mockMvc.perform(post("/api/integraciones/samex/informe")
+                        .contentType(MediaType.APPLICATION_JSON).content("[]"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/integraciones/samex/informe").header("Authorization", jefe)
+                        .contentType(MediaType.APPLICATION_JSON).content("[]"))
+                .andExpect(status().isUnauthorized());
+
+        verify(proceso, never()).procesar(any(), any(), any());
+    }
+
+    @Test
+    void unInformeMientrasOtroSeProcesaEs409() throws Exception {
+        // El lector no reintenta un 4xx: el informe siguiente trae lo mismo (revisión R-04).
+        when(proceso.procesar(eq("SAMEX"), any(), any())).thenThrow(new ApiException(
+                org.springframework.http.HttpStatus.CONFLICT, "Ya se está procesando un informe de SAMEX"));
+
+        mockMvc.perform(post("/api/integraciones/samex/informe").header("Authorization", tokenDelLector())
+                        .contentType(MediaType.APPLICATION_JSON).content("[]"))
+                .andExpect(status().isConflict());
     }
 
     @Test

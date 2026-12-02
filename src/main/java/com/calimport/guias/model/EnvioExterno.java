@@ -1,6 +1,7 @@
 package com.calimport.guias.model;
 
 import java.time.Instant;
+import java.util.Objects;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -115,7 +116,19 @@ public class EnvioExterno {
         return numero;
     }
 
+    /**
+     * Cambia el envío del seguimiento. Lo que era del envío anterior no vale para el nuevo: su PDF,
+     * su hash, su fecha de entrega y que bodega lo haya fijado a mano se descartan. Si no, una guía
+     * podía cerrarse con el PDF de otro envío (revisión R-02 del plan asociacion-envios-samex). Con el
+     * mismo número no cambia nada.
+     */
     public void setNumero(String numero) {
+        if (!Objects.equals(this.numero, numero)) {
+            this.evidenciaUrl = null;
+            this.evidenciaHash = null;
+            this.fechaEntrega = null;
+            this.fijadoAMano = false;
+        }
         this.numero = numero;
     }
 
