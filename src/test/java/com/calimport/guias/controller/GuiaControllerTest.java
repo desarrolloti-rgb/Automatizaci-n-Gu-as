@@ -432,6 +432,38 @@ class GuiaControllerTest {
         verify(guiaService, times(1)).reintentarSincronizacion(1L);
     }
 
+    // --- entrega sin foto (bodega) ---
+
+    @Test
+    void entregarSinFotoEsDeBodegaYNoDelRepartidor() throws Exception {
+        when(guiaService.entregarSinFoto(1L, "Se cayó el celular")).thenReturn(guia());
+        String cuerpo = "{\"motivo\":\"Se cayó el celular\"}";
+
+        mockMvc.perform(post("/api/guias/1/entrega-sin-foto").header("Authorization", jefe)
+                        .contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                .andExpect(status().isOk());
+        // El repartidor sigue obligado a sacar la foto.
+        mockMvc.perform(post("/api/guias/1/entrega-sin-foto").header("Authorization", repartidor)
+                        .contentType(MediaType.APPLICATION_JSON).content(cuerpo))
+                .andExpect(status().isForbidden());
+
+        verify(guiaService, times(1)).entregarSinFoto(1L, "Se cayó el celular");
+    }
+
+    @Test
+    void entregarSinFotoSinMotivoOConUnoQueNoCabeEs400() throws Exception {
+        mockMvc.perform(post("/api/guias/1/entrega-sin-foto").header("Authorization", jefe)
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest());
+        // 500 es el largo de la columna motivo_sin_foto.
+        mockMvc.perform(post("/api/guias/1/entrega-sin-foto").header("Authorization", jefe)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"motivo\":\"" + "a".repeat(501) + "\"}"))
+                .andExpect(status().isBadRequest());
+
+        verify(guiaService, never()).entregarSinFoto(anyLong(), any());
+    }
+
     // --- reapertura (flujo R -> P) ---
 
     @Test

@@ -162,6 +162,12 @@ public class Guia {
     private String hashFoto;
 
     /**
+     * Por qué una ENTREGADA no tiene foto: la cerró el jefe de bodega sin evidencia, porque el
+     * repartidor no pudo sacarla. Null en todas las demás.
+     */
+    private String motivoSinFoto;
+
+    /**
      * Por qué el cliente rechazó la guía, en palabras del repartidor. Solo lo tienen las
      * RECHAZADA: es su evidencia, el equivalente a la foto de una entrega, y lo que le
      * permite a bodega saber si hay que reprogramar, corregir el pedido o cobrar el flete.
@@ -443,6 +449,14 @@ public class Guia {
 
     public void setHashFoto(String hashFoto) {
         this.hashFoto = hashFoto;
+    }
+
+    public String getMotivoSinFoto() {
+        return motivoSinFoto;
+    }
+
+    public void setMotivoSinFoto(String motivoSinFoto) {
+        this.motivoSinFoto = motivoSinFoto;
     }
 
     public String getMotivoRechazo() {

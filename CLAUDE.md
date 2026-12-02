@@ -269,6 +269,13 @@ esta app y volver a importarlas arriesga pisar lo que el repartidor hizo en terr
   con su folio. A las abiertas no se les pide nada nuevo, porque su dirección puede venir solo
   en la ficha. **La etiqueta sola no basta**: la plantilla vacía ("DESPACHAR A: Dirección: , …")
   viene en todo documento, y "SIN DESPACHO" o "YA DESPACHADA" tampoco cuentan.
+- **Solo despachos de Santiago, y no hace falta otra regla** (medido en PRODUCTIVO el
+  2026-12-02, serie 11, del 17-11 al 01-12): de 152 guías, 142 cerradas. Con el filtro
+  `Series eq 11` de la VM, el pie reconoce todos los despachos —también los que traen solo
+  "DIRECCION: …" sin nombrar el despacho—, 9 son retiros, y las 2 que no dicen nada eran una
+  refacturación y un trabajo de taller. Se probó dejar entrar toda cerrada de la serie 11 sin
+  estado, y se descartó: solo agregaba esas dos. Si aparece un despacho que no entra, se arregla
+  en `FooterDespacho`, no con una excepción por serie.
 - **"Cerrada" no siempre es "facturada"**: una devolución o un cierre a mano también la cierran,
   y con un pie de despacho entraría. Sin medir todavía; si pasa, exigir una factura como destino
   (el informe del Panel cruza las líneas de `Invoices`). Y sincronizar un rango largo hacia atrás
@@ -409,6 +416,15 @@ recorrido sin poder tocarla. El orden de esa ruta salta un número; no se reopti
   `deploy/nginx-apps-guias.conf`, pero en la VM manda el `nginx-apps.conf` del panel y
   `/gd-prueba/` tiene su propio snippet: hay que agregarla en los dos.
 
+**Bodega entrega sin foto** (`POST /api/guias/{id}/entrega-sin-foto {motivo}`, solo
+`JEFE_BODEGA`, desde el 2026-12-02; `GuiaService.entregarSinFoto`): si la cierra bodega es porque
+no salió con un repartidor, así que **solo acepta guías sin asignar**. Una con repartidor es 409
+(la cierra él, con foto en `/entrega`; para cerrarla desde bodega, primero se le quita el
+repartidor), y una con transportista también (esas van por `entrega-externa`). El motivo es
+obligatorio y queda en `motivo_sin_foto` (V20) en lugar de la evidencia. Queda ENTREGADA con la
+hora de ahora; a SAP va `E` sin despachador y con `U_UrlFoto` vacío, y **el correo al cliente
+sale, sin la foto**.
+
 **La reapertura (`PATCH /api/guias/{id}/reapertura`, flujo R → P)** es la única excepción a
 que una guía resuelta no se toca, y es del jefe de bodega. En la pantalla es "Volver a
 despachar", junto al estado de una rechazada; también la saca de su ruta. No reescribe lo que pasó: decide
@@ -532,7 +548,8 @@ todas.
 `POST /api/guias/sincronizar` (importa desde SAP y pone al día los repartidores) · `GET /api/guias` (filtrable por estado
 y repartidor) · `POST /api/guias` · `PATCH /api/guias/{id}/repartidor` ·
 `PATCH /api/guias/{id}/recepcion` · `POST /api/guias/{id}/entrega` ·
-`POST /api/guias/{id}/rechazo` · `PATCH /api/guias/{id}/sincronizada` ·
+`POST /api/guias/{id}/rechazo` · `POST /api/guias/{id}/entrega-sin-foto` (bodega) ·
+`PATCH /api/guias/{id}/sincronizada` ·
 `PATCH /api/guias/{id}/horario` · `PATCH /api/guias/{id}/direccion` (bodega corrige la
 dirección leyendo el pie) · `PATCH /api/guias/{id}/reapertura` (R → P, bodega) ·
 `POST /api/rutas` · `GET /api/rutas?repartidorId=&fecha=` · `GET /api/rutas/historial?desde=&hasta=&repartidorId=` · `GET /api/rutas/mia?fecha=` ·
@@ -592,6 +609,7 @@ sesión y el que se va deja de aparecer en el selector. Reglas de cuidado:
 |---|---|---|
 | `POST /api/guias/sincronizar`, `POST /api/guias` | sí | 403 |
 | `PATCH /api/guias/{id}/repartidor`, `PATCH .../horario`, `PATCH .../direccion` | sí | 403 |
+| `POST /api/guias/{id}/entrega-sin-foto` | sí | 403 |
 | `PATCH .../transportista`, `PATCH .../envio-externo`, `GET /api/envios-externos`, `GET /api/transportistas` | sí | 403 |
 | `POST /api/rutas`, `GET /api/rutas?repartidorId=`, `GET /api/rutas/historial` | sí | 403 (usa `/mia`) |
 | `GET /api/repartidores`, `GET /api/sap/**` | sí | 403 |

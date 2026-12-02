@@ -593,6 +593,25 @@ class GuiaSyncServiceTest {
     }
 
     @Test
+    void unaCerradaConDireccionEnElPieEntraAunqueNoDigaDespacho() {
+        // Medido en PRODUCTIVO (serie 11, 17-11 a 01-12-2026): varios pies traen solo
+        // "DIRECCION: …" sin nombrar el despacho, y son despachos. Los que no traen dirección ni
+        // despacho eran una refacturación y un trabajo de taller: esos no entran.
+        ObjectNode conDireccion = fila(1, 311883L, "CLIENTE STGO", "SAN NICOLAS 630");
+        conDireccion.put("DocumentStatus", "bost_Close");
+        conDireccion.put("ClosingRemarks", "DIRECCION: AV. MATTA 1200, SANTIAGO HORARIO: 9 A 13");
+        ObjectNode refacturacion = fila(2, 311982L, "CLIENTE STGO", "SAN NICOLAS 630");
+        refacturacion.put("DocumentStatus", "bost_Close");
+        refacturacion.put("ClosingRemarks", "DOCUMENTO PARA REFACTURACION");
+        when(sapClient.fetchGuiasDeDespacho(DESDE, null, "", false)).thenReturn(respuestaCon(conDireccion, refacturacion));
+
+        GuiaSyncService.Resultado resultado = service.sincronizarDesde(DESDE);
+
+        assertEquals(1, resultado.sincronizadas());
+        verify(guiaService).sincronizarDesdeSap(argThat(g -> g != null && g.folio() == 311883L));
+    }
+
+    @Test
     void elDocumentoDeAnulacionNoSeImportaAunqueDigaDespacho() {
         // Al anular una guía, SAP crea un documento de anulación con los datos de la original. Antes
         // lo dejaba fuera el filtro de abiertas; ahora se reconoce por su CancelStatus.

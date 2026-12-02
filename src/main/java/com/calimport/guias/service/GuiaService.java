@@ -543,6 +543,43 @@ public class GuiaService {
     }
 
     /**
+     * El jefe de bodega da por entregada, sin foto, una guía que no salió con un repartidor: si la
+     * cierra bodega es porque la despachó bodega. Por eso no acepta una asignada (esa la cierra su
+     * repartidor, obligado a la foto en {@link #entregar}) ni una de transportista externo (tiene
+     * su propio cierre). El motivo queda en lugar de la evidencia.
+     *
+     * <p>Por lo demás es una entrega propia: hora de ahora, a SAP como E sin despachador y con
+     * {@code U_UrlFoto} vacío, la parada que tuviera queda resuelta y el cliente recibe el correo de
+     * despacho, sin la foto.
+     */
+    @Transactional
+    public Guia entregarSinFoto(Long id, String motivo) {
+        String motivoLimpio = motivo == null ? "" : motivo.trim();
+        if (motivoLimpio.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Hay que indicar por qué la guía se entrega sin foto");
+        }
+        Guia guia = obtenerPorId(id);
+        validarQuePuedaResolverse(guia);
+        if (guia.getTransportista() != null) {
+            throw new ApiException(HttpStatus.CONFLICT, "La guía folio " + guia.getFolio()
+                    + " va por " + guia.getTransportista() + ": se cierra como entrega externa");
+        }
+        if (guia.getRepartidorId() != null) {
+            throw new ApiException(HttpStatus.CONFLICT, "La guía folio " + guia.getFolio()
+                    + " está asignada a un repartidor: la cierra él, con foto. Para cerrarla desde"
+                    + " bodega, primero quítale el repartidor");
+        }
+        guia.setEstado(EstadoGuia.ENTREGADA);
+        guia.setFechaEntrega(Instant.now());
+        guia.setUrlFoto(null);
+        guia.setHashFoto(null);
+        guia.setMotivoSinFoto(motivoLimpio);
+        correoDespacho.programar(guia);
+        rutaRepository.resolverParada(id, EstadoGuia.ENTREGADA, guia.getFechaEntrega());
+        return guardarYReflejar(guia);
+    }
+
+    /**
      * El transportista externo entregó la guía, según su portal: la cierra el lector de ese portal
      * ({@code EnviosExternosService}), no un repartidor.
      *
