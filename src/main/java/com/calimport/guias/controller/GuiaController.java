@@ -25,6 +25,7 @@ import com.calimport.guias.controller.dto.DefinirDireccionRequest;
 import com.calimport.guias.controller.dto.DefinirHorarioRequest;
 import com.calimport.guias.controller.dto.DefinirTransportistaRequest;
 import com.calimport.guias.controller.dto.EntregaRequest;
+import com.calimport.guias.controller.dto.EntregaSinFotoRequest;
 import com.calimport.guias.controller.dto.RechazoRequest;
 import com.calimport.guias.controller.dto.ResultadoSincronizacion;
 import com.calimport.guias.model.EstadoGuia;
@@ -174,6 +175,16 @@ public class GuiaController {
     public Guia entregar(@PathVariable Long id, @RequestBody EntregaRequest request, Authentication authentication) {
         return guiaService.entregar(id, UsuarioActual.de(authentication).employeeId(),
                 request.urlFoto(), request.hashFoto());
+    }
+
+    /**
+     * Bodega da por entregada una guía sin foto, con el motivo. Solo el jefe: el repartidor
+     * sigue obligado a la foto en {@code /entrega}.
+     */
+    @PostMapping("/{id}/entrega-sin-foto")
+    @PreAuthorize("hasRole('JEFE_BODEGA')")
+    public Guia entregarSinFoto(@PathVariable Long id, @RequestBody @Valid EntregaSinFotoRequest request) {
+        return guiaService.entregarSinFoto(id, request.motivo());
     }
 
     /** El motivo viaja en el cuerpo y es obligatorio: ver {@link RechazoRequest}. */

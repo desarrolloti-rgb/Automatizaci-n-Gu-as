@@ -1279,6 +1279,68 @@ class GuiaServiceTest {
         verify(guiaRepository, never()).save(any());
     }
 
+    // --- entregar sin foto (bodega) ---
+
+    @Test
+    void bodegaEntregaSinFotoUnaGuiaSinAsignarYElClienteRecibeElCorreo() {
+        // Si la cierra bodega es porque no salió con un repartidor: la despachó bodega.
+        Guia guia = guiaPendiente();
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guia));
+        devuelveLoQueGuarda();
+        Instant antes = Instant.now();
+
+        Guia resultado = service.entregarSinFoto(1L, "  La retiró el cliente en bodega  ");
+
+        assertEquals(EstadoGuia.ENTREGADA, resultado.getEstado());
+        assertFalse(resultado.getFechaEntrega().isBefore(antes));
+        assertNull(resultado.getUrlFoto());
+        assertNull(resultado.getHashFoto());
+        assertNull(resultado.getRepartidorId());
+        assertEquals("La retiró el cliente en bodega", resultado.getMotivoSinFoto());
+        verify(correoDespacho).programar(guia);
+        verify(rutaRepository).resolverParada(1L, EstadoGuia.ENTREGADA, resultado.getFechaEntrega());
+        verify(sincronizacionSap).empujar(resultado);
+    }
+
+    @Test
+    void entregarSinFotoNoAceptaUnaAsignadaAUnRepartidor() {
+        // Esa la cierra su repartidor, con foto.
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaConRepartidor()));
+
+        ApiException e = assertThrows(ApiException.class, () -> service.entregarSinFoto(1L, "sin cámara"));
+
+        assertEquals(HttpStatus.CONFLICT, e.getStatus());
+        verify(guiaRepository, never()).save(any());
+        verify(correoDespacho, never()).programar(any());
+    }
+
+    @Test
+    void entregarSinFotoExigeMotivoAntesDeTocarLaBd() {
+        for (String motivo : new String[] {null, "", "   "}) {
+            ApiException e = assertThrows(ApiException.class, () -> service.entregarSinFoto(1L, motivo));
+            assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+        }
+        verify(guiaRepository, never()).findById(any());
+    }
+
+    @Test
+    void entregarSinFotoNoAceptaUnaResueltaNiUnaDeTransportista() {
+        Guia entregada = guiaPendiente();
+        entregada.setEstado(EstadoGuia.ENTREGADA);
+        Guia deStarken = guiaPendiente();
+        deStarken.setTransportista("STARKEN");
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(entregada));
+        when(guiaRepository.findById(2L)).thenReturn(Optional.of(deStarken));
+        when(guiaRepository.findById(3L)).thenReturn(Optional.of(guiaDeSamex()));
+
+        for (long id : new long[] {1L, 2L, 3L}) {
+            ApiException e = assertThrows(ApiException.class, () -> service.entregarSinFoto(id, "sin cámara"));
+            assertEquals(HttpStatus.CONFLICT, e.getStatus());
+        }
+        verify(guiaRepository, never()).save(any());
+        verify(correoDespacho, never()).programar(any());
+    }
+
     @Test
     void entregarDejaProgramadoElCorreoAlCliente() {
         Guia guia = guiaConRepartidor();

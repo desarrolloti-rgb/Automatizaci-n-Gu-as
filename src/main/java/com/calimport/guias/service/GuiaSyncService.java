@@ -113,6 +113,10 @@ public class GuiaSyncService {
             // cierra al facturarla, antes de que salga el camion, y casi todas las demas cerradas
             // son ventas que nadie lleva. A las abiertas no se les pide nada nuevo: su direccion
             // puede venir solo en la ficha del cliente.
+            //
+            // No hay excepcion por serie, y es a proposito: medido en PRODUCTIVO (serie 11, del
+            // 17-11 al 01-12-2026), de 142 cerradas el pie ya reconoce todos los despachos, y las 2
+            // que no dicen despacho eran una refacturacion y un trabajo de taller, no entregas.
             if (estaCerrada(fila) && !pie.diceDespacho()) {
                 cerradasSinDespacho.add(identificador(fila));
                 continue;
