@@ -886,7 +886,9 @@ Las tres siguientes son de la revisión de A-04 a A-06 (2026-12-01):
         - [x] 409: no la trajo el informe, resuelta, con repartidor, y cualquier cambio sobre una
           quitada. 403 al repartidor (`@PreAuthorize`).
       - Documentar en `CLAUDE.md`: el endpoint, la tabla de roles y el comportamiento.
-    - [ ] **A-16c El botón** (repo `Frontend`) · S · Depende de: A-16b
+    - [x] **A-16c El botón** (repo `Frontend`) · S · Depende de: A-16b · Hecha el 2026-12-02 en la rama
+      `feat/quitar-del-portal` del Frontend (desde `feat/entrega-sin-foto`, sin commit): 244 tests y el
+      build, sin probar en el navegador (las guías de ejemplo no traen una del informe).
       - `Guia` en `core/models/guia.model.ts`, la llamada en `core/services/guias.service.ts` y, en la
         tabla de bodega (`features/bodega/bodega.component.ts`), "Quitar del portal" con confirmación
         solo en las pendientes que trajo el informe, que además dicen "Llegó por el informe de Samex".
