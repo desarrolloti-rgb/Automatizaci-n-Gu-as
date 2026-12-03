@@ -80,6 +80,29 @@ public class FotoController {
     }
 
     /**
+     * Bodega entrega a mano una guía sin repartidor ni transportista: con la foto que tomó o subió
+     * ({@code archivo}, JPG, PNG o WEBP) o sin ella, y entonces con el {@code motivo}. La guía se
+     * valida antes de guardar la foto.
+     */
+    @PostMapping(value = "/api/guias/{id}/entrega-manual", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasRole('JEFE_BODEGA')")
+    public Guia entregarManual(@PathVariable Long id,
+                               @RequestParam(value = "archivo", required = false) MultipartFile archivo,
+                               @RequestParam(value = "motivo", required = false) String motivo) {
+        if (archivo == null || archivo.isEmpty()) {
+            return guiaService.entregarManual(id, null, null, motivo);
+        }
+        guiaService.validarEntregaManual(id);
+        try {
+            FotoGuardada foto = almacenamiento.guardar(id, archivo.getBytes());
+            // Con foto el motivo no se usa: la evidencia es la foto.
+            return guiaService.entregarManual(id, foto.urlFoto(), foto.hashFoto(), null);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
      * Requiere token: son fotos de documentos firmados por clientes. Las ven los dos roles
      * (bodega revisa la evidencia, el repartidor la suya); el nombre lleva un UUID, así que
      * no se puede adivinar la foto de una guía ajena.

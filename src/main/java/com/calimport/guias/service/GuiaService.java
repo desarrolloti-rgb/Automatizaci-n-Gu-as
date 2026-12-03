@@ -581,22 +581,23 @@ public class GuiaService {
         return guardarYReflejar(guia);
     }
 
-    /**
-     * El jefe de bodega da por entregada, sin foto, una guía que no salió con un repartidor: si la
-     * cierra bodega es porque la despachó bodega. Por eso no acepta una asignada (esa la cierra su
-     * repartidor, obligado a la foto en {@link #entregar}) ni una de transportista externo (tiene
-     * su propio cierre). El motivo queda en lugar de la evidencia.
-     *
-     * <p>Por lo demás es una entrega propia: hora de ahora, a SAP como E sin despachador y con
-     * {@code U_UrlFoto} vacío, la parada que tuviera queda resuelta y el cliente recibe el correo de
-     * despacho, sin la foto.
-     */
+    /** El largo de la columna {@code motivo_sin_foto}. */
+    static final int MAX_MOTIVO_SIN_FOTO = 500;
+
+    /** Como {@link #entregarManual} sin foto: lo que hacía "Entregar sin foto" antes de la entrega manual. */
     @Transactional
     public Guia entregarSinFoto(Long id, String motivo) {
-        String motivoLimpio = motivo == null ? "" : motivo.trim();
-        if (motivoLimpio.isEmpty()) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "Hay que indicar por qué la guía se entrega sin foto");
-        }
+        return entregarManual(id, null, null, motivo);
+    }
+
+    /**
+     * La guía que bodega puede entregar a mano: pendiente, sin repartidor y sin transportista. Si la
+     * cierra bodega es porque no salió con un repartidor: una asignada la cierra él, con foto
+     * ({@link #entregar}), y una de transportista externo tiene su propio cierre. Se pregunta antes
+     * de guardar la foto, para no dejar archivos de una guía que no se puede cerrar.
+     */
+    @Transactional(readOnly = true)
+    public Guia validarEntregaManual(Long id) {
         Guia guia = obtenerPorId(id);
         validarQuePuedaResolverse(guia);
         if (guia.getTransportista() != null) {
@@ -608,11 +609,36 @@ public class GuiaService {
                     + " está asignada a un repartidor: la cierra él, con foto. Para cerrarla desde"
                     + " bodega, primero quítale el repartidor");
         }
+        return guia;
+    }
+
+    /**
+     * El jefe de bodega da por entregada una guía que no salió con un repartidor, con la foto que
+     * tomó o subió, o sin foto y con el motivo, que queda en lugar de la evidencia.
+     *
+     * <p>Por lo demás es una entrega propia: hora de ahora, a SAP como E sin despachador (con
+     * {@code U_UrlFoto} si hay foto), la parada que tuviera queda resuelta y el cliente recibe el
+     * correo de despacho, con la foto si la hay.
+     *
+     * @param urlFoto la foto ya guardada, o null para entregar sin foto (entonces el motivo es obligatorio)
+     */
+    @Transactional
+    public Guia entregarManual(Long id, String urlFoto, String hashFoto, String motivo) {
+        boolean conFoto = urlFoto != null && !urlFoto.isBlank();
+        String motivoLimpio = motivo == null ? "" : motivo.trim();
+        if (!conFoto && motivoLimpio.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "Hay que indicar por qué la guía se entrega sin foto");
+        }
+        if (motivoLimpio.length() > MAX_MOTIVO_SIN_FOTO) {
+            throw new ApiException(HttpStatus.BAD_REQUEST,
+                    "El motivo no puede pasar de " + MAX_MOTIVO_SIN_FOTO + " caracteres");
+        }
+        Guia guia = validarEntregaManual(id);
         guia.setEstado(EstadoGuia.ENTREGADA);
         guia.setFechaEntrega(Instant.now());
-        guia.setUrlFoto(null);
-        guia.setHashFoto(null);
-        guia.setMotivoSinFoto(motivoLimpio);
+        guia.setUrlFoto(conFoto ? urlFoto : null);
+        guia.setHashFoto(conFoto ? hashFoto : null);
+        guia.setMotivoSinFoto(conFoto ? null : motivoLimpio);
         correoDespacho.programar(guia);
         rutaRepository.resolverParada(id, EstadoGuia.ENTREGADA, guia.getFechaEntrega());
         return guardarYReflejar(guia);
