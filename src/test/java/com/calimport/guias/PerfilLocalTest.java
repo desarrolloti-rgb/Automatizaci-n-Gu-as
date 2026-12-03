@@ -272,6 +272,10 @@ class PerfilLocalTest {
         // Sin foto, el motivo es obligatorio.
         mockMvc.perform(multipart("/api/guias/" + sinFoto + "/entrega-manual").header("Authorization", jefe))
                 .andExpect(status().isBadRequest());
+        // 500 es el largo de motivo_sin_foto: uno más largo es 400, no un error de la base.
+        mockMvc.perform(multipart("/api/guias/" + sinFoto + "/entrega-manual").param("motivo", "a".repeat(501))
+                        .header("Authorization", jefe))
+                .andExpect(status().isBadRequest());
         mockMvc.perform(multipart("/api/guias/" + sinFoto + "/entrega-manual").param("motivo", "Firmó en papel")
                         .header("Authorization", jefe))
                 .andExpect(status().isOk())

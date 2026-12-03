@@ -493,12 +493,14 @@ Una con repartidor es 409 (la cierra él, con foto en `/entrega`; para cerrarla 
 primero se le quita el repartidor), y una con transportista también (esas van por
 `entrega-externa`). Se valida antes de guardar la foto (`validarEntregaManual`).
 - **Con foto** (`archivo`, JPG, PNG o WEBP como la del repartidor; un PDF es 400): queda como una
-  entrega del repartidor, con la foto en `U_UrlFoto` y en el correo al cliente. No pide motivo.
+  entrega del repartidor, con la foto en `U_UrlFoto` y en el correo al cliente. No pide motivo, y
+  si viene uno junto con la foto se ignora: la evidencia es la foto.
 - **Sin foto**: el `motivo` es obligatorio (hasta 500) y queda en `motivo_sin_foto` (V20) en lugar
   de la evidencia; a SAP va `U_UrlFoto` vacío y **el correo al cliente sale, sin la foto**.
 - Las dos quedan ENTREGADAS con la hora de ahora y a SAP como `E` sin despachador.
 - `POST /api/guias/{id}/entrega-sin-foto {motivo}` (2026-12-02) sigue y es la entrega manual sin
-  foto: la usaba el frontend anterior.
+  foto: la usa la app instalada que todavía tenga el frontend anterior. Se puede quitar dos
+  semanas después de que "Entregar manual" llegue a producción, cuando ya no quede esa versión.
 
 **La reapertura (`PATCH /api/guias/{id}/reapertura`, flujo R → P)** es la única excepción a
 que una guía resuelta no se toca, y es del jefe de bodega. En la pantalla es "Volver a

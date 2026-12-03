@@ -12,6 +12,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -20,6 +21,8 @@ import com.calimport.guias.model.Guia;
 import com.calimport.guias.model.Rol;
 import com.calimport.guias.security.JwtTokenProvider;
 import com.calimport.guias.security.UsuarioActual;
+import com.calimport.guias.service.AlmacenamientoFotos;
+import com.calimport.guias.service.AlmacenamientoFotos.FotoGuardada;
 import com.calimport.guias.service.GuiaService;
 import com.calimport.guias.service.GuiaSyncService;
 import com.calimport.guias.service.RepartidorService.CambiosRepartidores;
@@ -38,6 +41,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -71,6 +75,9 @@ class GuiaControllerTest {
 
     @MockitoBean
     private SincronizacionRepartidoresService sincronizacionRepartidores;
+
+    @MockitoBean
+    private AlmacenamientoFotos almacenamiento;
 
     private String repartidor;
     private String jefe;
@@ -462,6 +469,39 @@ class GuiaControllerTest {
                 .andExpect(status().isBadRequest());
 
         verify(guiaService, never()).entregarSinFoto(anyLong(), any());
+    }
+
+    // --- entrega manual (bodega) ---
+
+    @Test
+    void entregaManualNoGuardaLaFotoDeUnaGuiaQueNoSePuedeCerrar() throws Exception {
+        // Asignada, de transportista o resuelta: la validación corre antes de guardar la foto, que
+        // en la VM va a un bucket del que no se puede borrar.
+        when(guiaService.validarEntregaManual(1L))
+                .thenThrow(new ApiException(HttpStatus.CONFLICT, "está asignada a un repartidor"));
+
+        mockMvc.perform(multipart("/api/guias/1/entrega-manual")
+                        .file(new MockMultipartFile("archivo", "guia.jpg", "image/jpeg", new byte[] {1, 2, 3}))
+                        .header("Authorization", jefe))
+                .andExpect(status().isConflict());
+
+        verify(almacenamiento, never()).guardar(anyLong(), any());
+        verify(guiaService, never()).entregarManual(anyLong(), any(), any(), any());
+    }
+
+    @Test
+    void entregaManualConFotoNoPasaElMotivo() throws Exception {
+        // Con foto la evidencia es la foto: un motivo que venga igual no se guarda.
+        when(almacenamiento.guardar(eq(1L), any())).thenReturn(new FotoGuardada("/api/fotos/1-x.jpg", "h"));
+        when(guiaService.entregarManual(1L, "/api/fotos/1-x.jpg", "h", null)).thenReturn(guia());
+
+        mockMvc.perform(multipart("/api/guias/1/entrega-manual")
+                        .file(new MockMultipartFile("archivo", "guia.jpg", "image/jpeg", new byte[] {1, 2, 3}))
+                        .param("motivo", "se ignora")
+                        .header("Authorization", jefe))
+                .andExpect(status().isOk());
+
+        verify(guiaService).entregarManual(1L, "/api/fotos/1-x.jpg", "h", null);
     }
 
     // --- reapertura (flujo R -> P) ---
