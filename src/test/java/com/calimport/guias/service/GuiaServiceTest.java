@@ -1341,6 +1341,55 @@ class GuiaServiceTest {
         verify(correoDespacho, never()).programar(any());
     }
 
+    // --- entrega manual (bodega, con o sin foto) ---
+
+    @Test
+    void bodegaEntregaManualConFotoComoUnaEntregaDelRepartidor() {
+        // Con foto no hace falta motivo: la foto es la evidencia, va a U_UrlFoto y al correo.
+        Guia guia = guiaPendiente();
+        guia.setMotivoSinFoto("quedó de antes");
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guia));
+        devuelveLoQueGuarda();
+
+        Guia resultado = service.entregarManual(1L, "/api/fotos/1-uuid.jpg", "abc123", null);
+
+        assertEquals(EstadoGuia.ENTREGADA, resultado.getEstado());
+        assertEquals("/api/fotos/1-uuid.jpg", resultado.getUrlFoto());
+        assertEquals("abc123", resultado.getHashFoto());
+        assertNull(resultado.getMotivoSinFoto());
+        assertNull(resultado.getRepartidorId());
+        verify(correoDespacho).programar(guia);
+        verify(rutaRepository).resolverParada(1L, EstadoGuia.ENTREGADA, resultado.getFechaEntrega());
+        verify(sincronizacionSap).empujar(resultado);
+    }
+
+    @Test
+    void entregarManualSinFotoExigeMotivoYQueQuepa() {
+        for (String motivo : new String[] {null, "  ", "a".repeat(501)}) {
+            ApiException e = assertThrows(ApiException.class, () -> service.entregarManual(1L, null, null, motivo));
+            assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
+        }
+        verify(guiaRepository, never()).findById(any());
+    }
+
+    @Test
+    void validarEntregaManualRechazaAsignadaResueltaYDeTransportista() {
+        // Corre antes de guardar la foto: una guía que no se puede cerrar no deja archivos.
+        Guia entregada = guiaPendiente();
+        entregada.setEstado(EstadoGuia.ENTREGADA);
+        when(guiaRepository.findById(1L)).thenReturn(Optional.of(guiaConRepartidor()));
+        when(guiaRepository.findById(2L)).thenReturn(Optional.of(entregada));
+        when(guiaRepository.findById(3L)).thenReturn(Optional.of(guiaDeSamex()));
+        when(guiaRepository.findById(4L)).thenReturn(Optional.of(guiaPendiente()));
+
+        for (long id : new long[] {1L, 2L, 3L}) {
+            ApiException e = assertThrows(ApiException.class, () -> service.validarEntregaManual(id));
+            assertEquals(HttpStatus.CONFLICT, e.getStatus());
+        }
+        assertEquals(EstadoGuia.PENDIENTE, service.validarEntregaManual(4L).getEstado());
+        verify(guiaRepository, never()).save(any());
+    }
+
     @Test
     void entregarDejaProgramadoElCorreoAlCliente() {
         Guia guia = guiaConRepartidor();

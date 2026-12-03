@@ -232,6 +232,59 @@ class PerfilLocalTest {
     }
 
     @Test
+    void bodegaEntregaManualUnaGuiaSinRepartidorConFotoOSinElla() throws Exception {
+        String jefe = login("jefe@calimport.local", "1234");
+        String uno = login("uno@calimport.local", "1234");
+        // Del listado completo, que no se achica cuando otro test resuelve una pendiente.
+        JsonNode guias = json(mockMvc.perform(get("/api/guias").header("Authorization", jefe))
+                .andExpect(status().isOk()).andReturn());
+        long conFoto = guias.get(5).get("id").asLong();
+        long sinFoto = guias.get(6).get("id").asLong();
+
+        // Solo bodega.
+        mockMvc.perform(multipart("/api/guias/" + conFoto + "/entrega-manual")
+                        .file(new MockMultipartFile("archivo", "guia.jpg", "image/jpeg", JPEG))
+                        .header("Authorization", uno))
+                .andExpect(status().isForbidden());
+        // Un PDF no es una foto de la entrega.
+        mockMvc.perform(multipart("/api/guias/" + conFoto + "/entrega-manual")
+                        .file(new MockMultipartFile("archivo", "x.pdf", "application/pdf",
+                                "%PDF-1.4".getBytes(java.nio.charset.StandardCharsets.US_ASCII)))
+                        .header("Authorization", jefe))
+                .andExpect(status().isBadRequest());
+
+        JsonNode entregada = json(mockMvc.perform(multipart("/api/guias/" + conFoto + "/entrega-manual")
+                        .file(new MockMultipartFile("archivo", "guia.jpg", "image/jpeg", JPEG))
+                        .header("Authorization", jefe))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.estado").value("ENTREGADA"))
+                .andExpect(jsonPath("$.motivoSinFoto").doesNotExist())
+                .andReturn());
+        mockMvc.perform(get(entregada.get("urlFoto").asString()).header("Authorization", jefe))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes(JPEG));
+        // Ya resuelta: no se entrega de nuevo.
+        mockMvc.perform(multipart("/api/guias/" + conFoto + "/entrega-manual")
+                        .file(new MockMultipartFile("archivo", "guia.jpg", "image/jpeg", JPEG))
+                        .header("Authorization", jefe))
+                .andExpect(status().isConflict());
+
+        // Sin foto, el motivo es obligatorio.
+        mockMvc.perform(multipart("/api/guias/" + sinFoto + "/entrega-manual").header("Authorization", jefe))
+                .andExpect(status().isBadRequest());
+        // 500 es el largo de motivo_sin_foto: uno más largo es 400, no un error de la base.
+        mockMvc.perform(multipart("/api/guias/" + sinFoto + "/entrega-manual").param("motivo", "a".repeat(501))
+                        .header("Authorization", jefe))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(multipart("/api/guias/" + sinFoto + "/entrega-manual").param("motivo", "Firmó en papel")
+                        .header("Authorization", jefe))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.estado").value("ENTREGADA"))
+                .andExpect(jsonPath("$.urlFoto").doesNotExist())
+                .andExpect(jsonPath("$.motivoSinFoto").value("Firmó en papel"));
+    }
+
+    @Test
     void unRepartidorNoPuedeSincronizarDesdeSap() throws Exception {
         String token = login("dos@calimport.local", "1234");
 
